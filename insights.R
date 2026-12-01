@@ -341,7 +341,7 @@ INS_CSS <- paste0(
   ".ins-t{font-weight:600;margin-bottom:2px}.ins-s{font-size:.85rem;opacity:.8;margin-top:2px}")
 
 ins_svg_open <- function(w, h)
-  sprintf("<svg viewBox='0 0 %d %d' style='width:100%%;height:auto' xmlns='http://www.w3.org/2000/svg' font-family='Inter,system-ui,Arial,sans-serif' font-size='11' fill='currentColor'>", w, h)
+  sprintf("<svg viewBox='0 0 %d %d' style='width:100%%;height:auto;max-width:%dpx;margin:0 auto' xmlns='http://www.w3.org/2000/svg' font-family='Inter,system-ui,Arial,sans-serif' font-size='11' fill='currentColor'>", w, h, as.integer(round(w * 1.1)))
 
 # ---------------------------------------------------------------- baseline bands ----
 # usual range for each day = median +/- k robust SD of the previous 30 days (needs >= 10 values)

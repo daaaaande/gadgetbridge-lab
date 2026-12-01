@@ -577,6 +577,9 @@ ui <- page_sidebar(
                                   note = "Own estimate, not Garmin's Body Battery: sleep charges (deep most), time awake, heart rate above your resting rate and stress drain. Shaded = sleep. Relative, not comparable between apps."),
                              sect("Heart rate by hour", pH("p_home_hrh", 320),
                                   note = "Each bar runs from the lowest to the highest heart rate in that hour, the dot is the median. Blue = mostly asleep.")),
+                       grid2(sect("This month vs last month", selectInput("radar_month", NULL, choices = NULL, width = "240px"), pH("p_home_radar", 440),
+                                  note = "Grey = last month, orange = the selected month, faint green dotted = your average over all loaded data. Every axis is scaled so that last month is the grey ring; a point outside the ring means better than last month. For resting heart rate, stress, sedentary time and sleep irregularity lower is better, so they are flipped. Hover for the real values."),
+                             sect("What moved most", uiOutput("home_radar_list"))),
                        sect("Your days at a glance",
                             div(class = "d-flex flex-wrap gap-3 align-items-center",
                                 selectInput("tl_win", NULL, c("Last 31 days", "Last 90 days", "Whole range"), "Last 90 days", width = "170px"),
@@ -1736,6 +1739,74 @@ server <- function(input, output, session) {
       add_annotations(x = lt$h, y = lt$hr, text = sprintf("latest %d", round(lt$hr)), showarrow = TRUE, arrowhead = 0, ax = 0, ay = -26, font = list(color = th$fg, size = 11)) %>%
       style_plot(th, NULL, "heart rate (bpm)") %>%
       plotly::layout(barmode = "overlay", xaxis = list(tickmode = "array", tickvals = c(0, 3, 6, 9, 12, 15, 18, 21), ticktext = sprintf("%02d:00", c(0, 3, 6, 9, 12, 15, 18, 21)), range = c(-.6, 23.6)))
+  })
+  # ---- Today: spider web, this month vs last month ---------------------------------------------------------------
+  RAD_AX <- data.frame(
+    id = c("asleep_h", "eff", "reg", "steps", "mem", "wk_n", "wk_load", "rhr", "hrv", "stress", "sed"),
+    lab = c("Sleep duration", "Sleep efficiency", "Sleep regularity", "Steps", "Active minutes", "Workouts / week", "Workout load / week", "Resting heart rate", "HRV", "Stress", "Sedentary time"),
+    better = c("up", "up", "down", "up", "up", "up", "up", "down", "up", "down", "down"),
+    unit = c("h / night", "%", "min (SD of midpoint)", "/ day", "/ day", "/ week", "TRIMP / week", "bpm", "ms", "score", "h / day"),
+    mult = c(1, 1, 60, 1, 1, 1, 1, 1, 1, 1, 1), dig = c(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1), stringsAsFactors = FALSE)
+  observe({
+    d <- Dt(); req(nrow(d) > 0); ms <- rev(sort(unique(format(d$day, "%Y-%m")))); cur <- isolate(input$radar_month)
+    updateSelectInput(session, "radar_month", choices = setNames(ms, format(as.Date(paste0(ms, "-01")), "%B %Y")), selected = if (!is.null(cur) && cur %in% ms) cur else ms[1])
+  })
+  radar_tbl <- reactive({
+    d <- Dt(); ms <- input$radar_month; req(!is.null(ms), nzchar(ms), nrow(d) > 0)
+    f1 <- as.Date(paste0(ms, "-01")); l1 <- min(seq(f1, by = "month", length.out = 2)[2] - 1, max(d$day)); f0 <- seq(f1, by = "-1 month", length.out = 2)[2]; l0 <- f1 - 1
+    W <- tryCatch(Wm(), error = function(e) NULL); h <- tryCatch(HRVN(), error = function(e) NULL)
+    d$hrv <- if (is.null(h) || !nrow(h)) NA_real_ else h$v[match(d$day, h$day)]
+    vals <- function(a, b) {
+      s <- d$day >= a & d$day <= b; nd <- as.numeric(b - a) + 1; wk <- if (!is.null(W) && nrow(W)) W[W$day >= a & W$day <= b, ] else NULL
+      c(asleep_h = mn(d$asleep_h[s]), eff = mn(d$eff[s]), reg = if (sum(!is.na(d$mid_h[s])) >= 5) sd(d$mid_h[s], na.rm = TRUE) else NA_real_,
+        steps = mn(d$steps[s]), mem = mn(d$mem[s]), wk_n = if (!is.null(wk)) nrow(wk) / nd * 7 else NA_real_, wk_load = if (!is.null(wk)) sum(wk$trimp, na.rm = TRUE) / nd * 7 else NA_real_,
+        rhr = mn(d$rhr_day[s]), hrv = mn(d$hrv[s]), stress = mn(d$stress[s]), sed = mn(d$sed_h[s]))
+    }
+    cur <- vals(f1, l1); base <- vals(f0, l0); alld <- vals(min(d$day), max(d$day)); R <- RAD_AX; R$cur <- unname(cur[R$id]); R$base <- unname(base[R$id]); R$all <- unname(alld[R$id])
+    ok <- !is.na(R$cur) & !is.na(R$base) & (R$base > 0 | R$better == "down") & !(R$better == "down" & R$cur <= 0 & R$base <= 0)
+    R <- R[which(ok), ]
+    R$score <- pmin(pmax(ifelse(R$better == "up", R$cur / R$base, ifelse(R$cur <= 0, 1.6, R$base / R$cur)), 0), 1.6)
+    R$all_score <- pmin(pmax(ifelse(is.na(R$all), 1, ifelse(R$better == "up", R$all / R$base, ifelse(R$all <= 0, 1.6, R$base / R$all))), 0), 1.6)   # all-data average on the same scale
+    attr(R, "m1") <- format(f1, "%B %Y"); attr(R, "m0") <- format(f0, "%B %Y"); attr(R, "partial") <- l1 < seq(f1, by = "month", length.out = 2)[2] - 1
+    R
+  })
+  output$p_home_radar <- renderPlotly({
+    th <- TH(); R <- radar_tbl(); shiny::validate(shiny::need(nrow(R) >= 3, "Needs at least 3 measures with data in both months."))
+    lab <- c(R$lab, R$lab[1]); sc <- c(R$score, R$score[1]) * 100
+    tx <- sprintf("%s: %s now vs %s last month (%+.0f %%)", R$lab, fmtv(R$cur * R$mult, R$dig), fmtv(R$base * R$mult, R$dig), 100 * (R$cur / R$base - 1)); tx[!is.finite(100 * (R$cur / R$base - 1))] <- R$lab[!is.finite(100 * (R$cur / R$base - 1))]; tx <- c(tx, tx[1])
+    ta <- c(sprintf("%s: all-data average %s", R$lab, fmtv(R$all * R$mult, R$dig)), sprintf("%s: all-data average %s", R$lab[1], fmtv(R$all[1] * R$mult[1], R$dig[1])))
+    plot_ly() %>%
+      add_trace(type = "scatterpolar", mode = "lines", r = c(R$all_score, R$all_score[1]) * 100, theta = lab, name = "all-data average", fill = "toself", fillcolor = "rgba(34,197,94,.08)",
+                line = list(color = "rgba(34,197,94,.45)", width = 1.6, dash = "dot"), text = ta, hoverinfo = "text") %>%
+      add_trace(type = "scatterpolar", mode = "lines+markers", r = rep(100, length(lab)), theta = lab, name = attr(R, "m0"), fill = "toself", fillcolor = "rgba(156,163,175,.22)",
+                line = list(color = "#9ca3af", width = 2), marker = list(color = "#9ca3af", size = 5), hoverinfo = "skip") %>%
+      add_trace(type = "scatterpolar", mode = "lines+markers", r = sc, theta = lab, name = attr(R, "m1"), fill = "toself", fillcolor = "rgba(249,115,22,.30)",
+                line = list(color = "#f97316", width = 2.6), marker = list(color = "#f97316", size = 7), text = tx, hoverinfo = "text") %>%
+      plotly::layout(paper_bgcolor = "rgba(0,0,0,0)", font = list(color = th$fg, size = 12), margin = list(t = 30, r = 60, l = 60, b = 30), hovermode = "closest",
+                     legend = list(orientation = "h", x = .5, xanchor = "center", y = -.04, font = list(size = 12)),
+                     hoverlabel = list(bgcolor = th$bg, bordercolor = th$grid, font = list(color = th$fg)),
+                     polar = list(bgcolor = "rgba(0,0,0,0)", radialaxis = list(range = c(0, 160), tickvals = c(50, 100, 150), ticktext = c("50 %", "last month", "150 %"), angle = 90, tickangle = 0,
+                                                                               gridcolor = "rgba(127,127,127,.30)", linecolor = "rgba(127,127,127,.30)", tickfont = list(size = 10, color = th$fg)),
+                                  angularaxis = list(direction = "clockwise", rotation = 90, gridcolor = "rgba(127,127,127,.30)", linecolor = "rgba(127,127,127,.30)", tickfont = list(size = 12, color = th$fg)))) %>%
+      plotly::config(displaylogo = FALSE, displayModeBar = FALSE)
+  })
+  output$home_radar_list <- renderUI({
+    R <- radar_tbl(); shiny::validate(shiny::need(nrow(R) >= 3, "Needs at least 3 measures with data in both months."))
+    R <- R[order(-R$score), ]; chg <- ifelse(is.finite(R$cur / R$base), 100 * (R$cur / R$base - 1), NA_real_)
+    col <- ifelse(R$score >= 1.03, VITAL_COL[["ok"]], ifelse(R$score <= 0.97, VITAL_COL[["out"]], VITAL_COL[["none"]]))
+    row <- function(i) tags$tr(tags$td(R$lab[i]), tags$td(style = "text-align:right", sprintf("%s", fmtv(R$cur[i] * R$mult[i], R$dig[i]))), tags$td(style = "text-align:right;opacity:.7", fmtv(R$base[i] * R$mult[i], R$dig[i])),
+                               tags$td(style = "opacity:.6;font-size:.8rem", R$unit[i]),
+                               tags$td(style = sprintf("text-align:right;font-weight:600;color:%s", col[i]), if (is.na(chg[i])) "-" else sprintf("%+.0f %%", chg[i])))
+    behind <- head(R[R$score < .97, ], 3); behind <- behind[order(behind$score), ]; ahead <- head(R[R$score > 1.03, ], 3)
+    tags$div(
+      tags$div(class = "mb-2", style = "font-size:1.05rem;font-weight:600;line-height:1.35",
+               if (nrow(behind)) tags$span(style = sprintf("color:%s", VITAL_COL[["out"]]), paste0("Behind last month: ", paste(tolower(behind$lab), collapse = ", "), ". ")),
+               if (nrow(ahead)) tags$span(style = sprintf("color:%s", VITAL_COL[["ok"]]), paste0("Ahead: ", paste(tolower(ahead$lab), collapse = ", "), ".")),
+               if (!nrow(behind) && !nrow(ahead)) "Very similar to last month."),
+      tags$table(class = "table table-sm", style = "margin-bottom:0",
+                 tags$thead(tags$tr(tags$th("Measure"), tags$th(style = "text-align:right", attr(R, "m1")), tags$th(style = "text-align:right", attr(R, "m0")), tags$th(), tags$th(style = "text-align:right", "Change"))),
+                 tags$tbody(lapply(seq_len(nrow(R)), row))),
+      if (isTRUE(attr(R, "partial"))) tags$p(class = "text-muted small mb-0 mt-2", "The selected month is not over yet: all values are daily or weekly averages, so the months are comparable."))
   })
   output$p_home_hr <- renderPlotly({
     th <- TH(); m <- Mr(); m <- m[m$day == home_day() & !is.na(m$hr), ]; req(nrow(m) > 0)
