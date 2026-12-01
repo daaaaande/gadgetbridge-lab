@@ -75,7 +75,7 @@ APP_CSS <- "
 
   main { padding: 1.1rem 1.6rem !important; }
   @media (min-width: 1700px) { html { font-size: 17px; } .tiles { grid-template-columns: repeat(6, 1fr); } }
-  @media (min-width: 2300px) { html { font-size: 19px; } main { max-width: 2400px; margin: 0 auto; } }
+  @media (min-width: 2300px) { html { font-size: 19px; } }
   .rgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 12px; flex: 1; min-width: 260px; }
   .rcell { text-align: center; font-size: .78rem; opacity: .95; }
   .arcs { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; justify-items: center; padding: 6px 0; }
@@ -310,6 +310,7 @@ adapt_huawei <- function(q) {
     device = q("DEVICE", "SELECT NAME name, MODEL model FROM DEVICE"),
     hrv = q("HUAWEI_HRV_VALUE_SAMPLE", "SELECT TIMESTAMP ts, VALUE v FROM HUAWEI_HRV_VALUE_SAMPLE"),
     temp = q("HUAWEI_TEMPERATURE_SAMPLE", "SELECT TIMESTAMP ts, TEMPERATURE t FROM HUAWEI_TEMPERATURE_SAMPLE"),
+    sstage = q("HUAWEI_SLEEP_STAGE_SAMPLE", "SELECT TIMESTAMP/1000 ts, STAGE stage FROM HUAWEI_SLEEP_STAGE_SAMPLE"),   # TruSleep: one row per minute
     sstat = q("HUAWEI_SLEEP_STATS_SAMPLE", "SELECT * FROM HUAWEI_SLEEP_STATS_SAMPLE"),
     apnea = q("HUAWEI_SLEEP_APNEA_SAMPLE", "SELECT TIMESTAMP ts, LAST_TIMESTAMP lts, LEVEL lv FROM HUAWEI_SLEEP_APNEA_SAMPLE"),
     ecg = q("HUAWEI_ECG_SUMMARY_SAMPLE", "SELECT START_TIMESTAMP ts, END_TIMESTAMP ets, AVERAGE_HEART_RATE hr, ARRHYTHMIA_TYPE a FROM HUAWEI_ECG_SUMMARY_SAMPLE"))
@@ -345,15 +346,18 @@ adapt_huami <- function(q) {
   wk <- data.frame(WORKOUT_ID = 1e6 + bs$id, START_TIMESTAMP = s0, END_TIMESTAMP = e0, TOTAL_TIME = e0 - s0, CALORIES = json_val(bs$js, "caloriesBurnt"), DISTANCE = json_val(bs$js, "distanceMeters"))
   base <- data.frame(name = bs$name, s = s0, kind = bs$kind) } }
   c(list(act = dplyr::bind_rows(minute, seg), stress = stress, wk = wk, wd = data.frame(), pace = data.frame(), base = base,
-         hrv = data.frame(), temp = data.frame(), sstat = data.frame(), apnea = data.frame(), ecg = data.frame()), common_tables(q))
+         hrv = data.frame(), temp = data.frame(), sstage = data.frame(), sstat = data.frame(), apnea = data.frame(), ecg = data.frame()), common_tables(q))
 }
 merge_parts <- function(parts) {
-  nm <- c("act", "stress", "wk", "wd", "pace", "base", "user", "goal", "device", "hrv", "temp", "sstat", "apnea", "ecg")
+  nm <- c("act", "stress", "wk", "wd", "pace", "base", "user", "goal", "device", "hrv", "temp", "sstage", "sstat", "apnea", "ecg")
   out <- lapply(nm, function(n) {
     xs <- lapply(parts, function(p) p[[n]]); xs <- xs[vapply(xs, function(x) !is.null(x) && nrow(x) > 0, logical(1))]
     if (!length(xs)) data.frame() else if (length(xs) == 1) xs[[1]] else dplyr::bind_rows(xs) })
   names(out) <- nm; out$user <- head(out$user, 1); out$goal <- head(out$goal, 1)
   if (nrow(out$act)) out$act <- out$act[!duplicated(paste(out$act$src, out$act$ts)), ]
+  dd <- function(x, k) if (nrow(x) && all(k %in% names(x))) x[!duplicated(x[k]), , drop = FALSE] else x      # parts are ordered newest first, so the newest copy is kept
+  for (n in c("stress", "hrv", "temp", "sstage", "apnea", "ecg")) out[[n]] <- dd(out[[n]], "ts")
+  out$wk <- dd(out$wk, "START_TIMESTAMP"); out$sstat <- dd(out$sstat, "TIMESTAMP"); out$base <- dd(out$base, "s"); out$device <- dd(out$device, c("name", "model"))
   out
 }
 complete_days <- function(d) {
@@ -499,9 +503,9 @@ sect <- function(title, ..., note = NULL)
                  if (!is.null(note)) tags$p(class = "text-muted small mb-0 mt-2", note)))
 gcard <- function(id) card(class = "p-2 mb-3", gOut(id))
 # height lives on a wrapper div (plotlyOutput only accepts plain CSS units, not clamp())
-pH <- function(id, h = 380) div(style = sprintf("height: clamp(%dpx, %.0fvh, %dpx);", round(h * 0.8), h / 9.5, round(h * 1.8)), plotlyOutput(id, height = "100%"))
+pH <- function(id, h = 380) div(style = sprintf("height: clamp(%dpx, %.0fvh, %dpx);", round(h * 0.8), h / 9.5, round(h * 2.4)), plotlyOutput(id, height = "100%"))
 
-gOut <- function(id) div(style = "height: clamp(200px, 26vh, 360px);", plotlyOutput(id, height = "100%"))
+gOut <- function(id) div(style = "height: clamp(200px, 26vh, 480px);", plotlyOutput(id, height = "100%"))
 grid2 <- function(...) layout_columns(col_widths = breakpoints(sm = 12, xl = 6), ...)
 grid3 <- function(...) layout_columns(col_widths = breakpoints(sm = 12, lg = 4), ...)
 make_demo <- function(last_day, tz) {      # synthetic values to test the advanced-metric plots
@@ -520,7 +524,7 @@ source("insights.R", local = TRUE)
 ui <- page_sidebar(
   title = "Gadgetbridge Lab", theme = mk_theme("Dark"), fillable = FALSE,
   sidebar = sidebar(width = 340,
-                    fileInput("src", "Gadgetbridge .db or export .zip", accept = c(".db", ".sqlite", ".zip")),
+                    fileInput("src", "Gadgetbridge .db or export .zip (several files allowed, e.g. old and new watch)", multiple = TRUE, accept = c(".db", ".sqlite", ".zip")),
                     textInput("fit_dir", "Workout folder with .fit files (searched recursively)",
                               placeholder = "path to a folder with .fit files"),
                     fileInput("fit_up", "...or pick .fit files", multiple = TRUE, accept = ".fit"),
@@ -559,44 +563,33 @@ ui <- page_sidebar(
   uiOutput("empty"),
   navset_tab(id = "tab",
              nav_panel("Today",
-          card(class = "mb-3",
-               div(class = "d-flex flex-wrap align-items-center gap-2 p-2",
-                   actionButton("day_prev", "<", class = "btn-sm btn-outline-secondary"),
-                   dateInput("home_day", NULL, width = "170px", weekstart = 1),
-                   actionButton("day_next", ">", class = "btn-sm btn-outline-secondary"),
-                   selectInput("ring_win", NULL, c("Last 7 days", "Last 30 days"), "Last 7 days", width = "150px"),
-                   tags$span(class = "text-muted small ms-2", "rings per complete day; tiles and charts show the day picked here")),
-               uiOutput("home_rings")),
-          uiOutput("home_tiles"),
-          sect("Your days at a glance",
-               div(class = "d-flex flex-wrap gap-3 align-items-center",
-                   selectInput("tl_win", NULL, c("Last 31 days", "Last 90 days", "Whole range"), "Last 90 days", width = "170px"),
-                   tags$span(class = "text-muted small", "one column per day, midnight at the top - scroll sideways through the weeks")),
-               uiOutput("tl_ui"),
-               accordion(open = FALSE, accordion_panel("Daily totals: sleep, awake, workouts, walking, idle", pH("p_tl_tot", 300)))),
-          grid2(sect("Heart rate on the picked day", pH("p_home_hr", 320)), sect("Sleep, night before", pH("p_home_sleep", 320))),
-          sect("Heart rate, day by day", selectInput("dash_win", NULL, c("Last 7 days", "Last 30 days", "Whole range"), "Last 30 days", width = "180px"),
-               pH("p_hr_box", 400))),
-nav_panel("Metrics",
-          div(class = "d-flex flex-wrap align-items-end gap-3",
-              selectInput("gb_agg", "View", c("Day", "Week", "Month"), "Day", width = "120px"),
-              numericInput("gb_stride", "Stride (m)", 0.75, 0.4, 1.2, 0.01, width = "110px"),
-              numericInput("gb_kg", "Weight (kg)", 75, 30, 200, 1, width = "110px"),
-              numericInput("gb_cm", "Height (cm)", 175, 120, 220, 1, width = "110px"),
-              tags$span(class = "text-muted small pb-3", "stride, weight and height only feed the rough distance and calorie estimates")),
-          uiOutput("gb_tiles"),
-          grid2(sect("Distance walked (rough, km)", pH("gb_dist", 320)), sect("Active time (minutes)", pH("gb_active", 320)),
-                sect("Stress score", pH("gb_stress", 320)), sect("SpO2 range per day", pH("gb_spo", 320)),
-                sect("Calories burned, total (estimated)", pH("gb_kcal_tot", 320)), sect("Calories from activity", pH("gb_kcal_act", 320))),
-          sect("Fitness: VO2max, your own estimate", pH("gb_vo2", 380),
-               note = "The watch's own VO2max is deliberately not used. Dots = one estimate per steady run (running equation of the ACSM divided by the share of your heart-rate reserve used; only runs at 60-95 % of reserve count). Line = resting-heart-rate proxy by month (Uth). Both are rough, typically 10-15 % off in absolute terms, so trust the direction over months, not the number.")),
-             nav_panel("Monthly review",
-                       sect("Review month", selectInput("mon", NULL, NULL, width = "200px"), uiOutput("mon_text")),
-                       sect("Month vs previous months", tableOutput("tbl_mon"),
-                            note = "Signal appears when the change exceeds 0.2 SD of your daily values (smallest worthwhile change)."),
-                       grid2(sect("Steps", pH("p_mon_steps", 300)), sect("Sleep", pH("p_mon_sleep", 300))),
-                       sect("Sleeping HR nadir", pH("p_mon_rhr", 300)),
-                       grid2(sect("Heart rate per sport", pH("p_mon_wk_hr", 380)), sect("Minutes, energy and load per sport", pH("p_mon_wk_eff", 380)))),
+                       card(class = "mb-3",
+                            div(class = "d-flex flex-wrap align-items-center gap-2 p-2",
+                                actionButton("day_prev", "<", class = "btn-sm btn-outline-secondary"),
+                                dateInput("home_day", NULL, width = "170px", weekstart = 1),
+                                actionButton("day_next", ">", class = "btn-sm btn-outline-secondary"),
+                                selectInput("ring_win", NULL, c("Last 7 days", "Last 30 days"), "Last 7 days", width = "150px"),
+                                tags$span(class = "text-muted small ms-2", "rings per complete day; tiles and charts show the day picked here")),
+                            uiOutput("home_rings")),
+                       uiOutput("home_tiles"),
+                       grid2(sect("Readiness, last 7 days", uiOutput("home_week")), sect("Vitals in your usual range", uiOutput("home_vitals"))),
+                       grid2(sect("Energy reserve (estimate)", uiOutput("home_energy_txt"), pH("p_home_energy", 280),
+                                  note = "Own estimate, not Garmin's Body Battery: sleep charges (deep most), time awake, heart rate above your resting rate and stress drain. Shaded = sleep. Relative, not comparable between apps."),
+                             sect("Heart rate by hour", pH("p_home_hrh", 320),
+                                  note = "Each bar runs from the lowest to the highest heart rate in that hour, the dot is the median. Blue = mostly asleep.")),
+                       sect("Your days at a glance",
+                            div(class = "d-flex flex-wrap gap-3 align-items-center",
+                                selectInput("tl_win", NULL, c("Last 31 days", "Last 90 days", "Whole range"), "Last 90 days", width = "170px"),
+                                input_switch("tl_hr", "Heart rate line", value = TRUE),
+                                tags$span(class = "text-muted small", "one column per day, midnight at the top - scroll sideways through the weeks")),
+                            uiOutput("tl_ui"),
+                            accordion(open = FALSE, accordion_panel("Daily totals: sleep, awake, workouts, walking, idle", pH("p_tl_tot", 300)))),
+                       grid2(sect("Heart rate on the picked day", pH("p_home_hr", 320)), sect("Sleep, night before", pH("p_home_sleep", 320))),
+                       sect("Heart rate, day by day", selectInput("dash_win", NULL, c("Last 7 days", "Last 30 days", "Whole range"), "Last 30 days", width = "180px"),
+                            pH("p_hr_box", 400))),
+             ins_tab_weekly(),
+             ins_tab_monthly(),
+             ins_tab_overview(),
              nav_panel("Trends",
                        sect("Is it getting better or worse?", tableOutput("tbl_trend"),
                             note = "Trend = Theil-Sen slope over the selected date range with a Kendall test. A metric only counts as improving/worsening if p < 0.05 AND the total change exceeds 0.2 SD of its daily values (smallest worthwhile change). Partial days are excluded. Set the date range to 'all' for long-term views."),
@@ -604,9 +597,7 @@ nav_panel("Metrics",
                             layout_columns(col_widths = breakpoints(sm = 12, md = 6), selectInput("tr_metric", "Metric", setNames(TREND$id, TREND$lab), "asleep_h"),
                                            selectInput("tr_win", "Smoothing", c("7 days", "14 days", "28 days", "56 days"), "28 days")),
                             pH("p_trend", 440)),
-                       grid2( sect("Monthly mean +/- SD", pH("p_tr_month")), sect("Weekday pattern", pH("p_tr_dow")))),
-             insights_nav(),
-             nav_panel("Correlations",
+                       grid2( sect("Monthly mean +/- SD", pH("p_tr_month")), sect("Weekday pattern", pH("p_tr_dow"))),
                        sect("Relate any two measurements",
                             layout_columns(col_widths = breakpoints(sm = 12, md = 4), selectInput("cor_x", "X axis", NULL), selectInput("cor_y", "Y axis", NULL),
                                            selectInput("cor_agg", "Resolution", c("Day", "Week", "Month"), "Day")),
@@ -639,16 +630,40 @@ nav_panel("Metrics",
                             note = "Simplified Roenneberg measure without oversleep correction. Large positive = you sleep much later on free days."),
                        grid2(sect("Pulse during each stage (all nights)", pH("p_sl_violin", 340)), sect("Stage minutes per night", pH("p_sl_box", 340)))),
              nav_panel("Heart",
-          sect("Heart rate timeline", selectInput("hr_res", NULL, c("Auto", "1 min", "5 min", "15 min", "60 min"), "Auto", width = "160px"),
-               pH("p_hr", 420), note = "Shaded bands = detected sleep. Coarser resolution shows the median with a min-max ribbon."),
-          grid2(sect("Daily rhythm (median, 10-90 %)", pH("p_circ")), sect("Daily distribution", pH("p_hr_violin"))),
-          sect("Resting heart rate over time",
-               selectInput("rhr_src", NULL, c("Sleeping nadir (5th pct of sleep HR)" = "hr_night", "Watch-reported resting HR" = "rhr_w",
-                                              "Daily 5th percentile" = "hr_p5", "Median sleeping HR" = "hr_sleep"), width = "320px"),
-               pH("p_rhr", 420), uiOutput("rhr_text"),
-               note = "Band = your own normal range (previous 28 days). Red dots = above it; 2+ days in a row can mean illness, heavy training or short sleep."),
-          grid2(sect("Stress", pH("p_stress")), sect("Stress by hour of day", pH("p_stresshr")))),
-             nav_panel("Steps",
+                       sect("Heart rate timeline", selectInput("hr_res", NULL, c("Auto", "1 min", "5 min", "15 min", "60 min"), "Auto", width = "160px"),
+                            pH("p_hr", 420), note = "Shaded bands = detected sleep. Coarser resolution shows the median with a min-max ribbon."),
+                       grid2(sect("Daily rhythm (median, 10-90 %)", pH("p_circ")), sect("Daily distribution", pH("p_hr_violin"))),
+                       sect("Resting heart rate over time",
+                            selectInput("rhr_src", NULL, c("Sleeping nadir (5th pct of sleep HR)" = "hr_night", "Watch-reported resting HR" = "rhr_w",
+                                                           "Daily 5th percentile" = "hr_p5", "Median sleeping HR" = "hr_sleep"), width = "320px"),
+                            pH("p_rhr", 420), uiOutput("rhr_text"),
+                            note = "Band = your own normal range (previous 28 days). Red dots = above it; 2+ days in a row can mean illness, heavy training or short sleep."),
+                       grid2(sect("Stress", pH("p_stress")), sect("Stress by hour of day", pH("p_stresshr"))),
+                       sect("Recovery overview: every metric against your own baseline", pH("p_recov", 340),
+                            note = "Green = more favourable than your own recent baseline, red = less favourable (robust z-score of the previous 28-60 days, capped at +/-3, direction adjusted per metric). Rows appear as soon as the watch records that metric."),
+                       grid2(sect("HRV: nightly value vs your normal range", pH("p_hrv"), note = "Normal range = mean +/- 0.75 SD of ln(HRV) over the previous 60 nights; the 7-day mean is the line to watch (Plews 2013)."),
+                             sect("HRV variability (7-day coefficient of variation)", pH("p_hrv_cv"), note = "Rising day-to-day variability of HRV often accompanies accumulated fatigue; very low CV with a falling mean can too.")),
+                       grid2(sect("Skin temperature: nightly deviation from baseline", pH("p_temp"), note = "Deviation from the median of the previous 28 nights. Persistent shifts of a few tenths of a degree can accompany illness or the menstrual cycle; single nights are noise."),
+                             sect("Skin temperature: nightly mean", pH("p_temp_abs"))),
+                       grid2(sect("Sleep score", pH("p_ss_score", 300)), sect("Breathing rate in sleep", pH("p_ss_breath", 300))),
+                       grid2(sect("Respiratory disturbance index (RDI)", pH("p_ss_rdi", 300), note = "Dotted lines at 5 and 15 events/hour mirror the AASM mild/moderate apnea cut-offs for AHI. A watch estimate is a screening hint, not a diagnosis."),
+                             sect("Lowest SpO2 per night", pH("p_ss_spo", 300))),
+                       grid2(sect("Apnea events per night", pH("p_apnea", 300)), sect("ECG recordings", tableOutput("tbl_ecg"))),
+                       sect("Stress during sleep (HRV-derived score)", pH("p_px_stress", 320),
+                            note = "The watch's stress score is derived from heart-rate variability; its mean during sleep stands in for nightly HRV on devices that do not record an HRV value.")),
+             nav_panel("Activity",
+                       div(class = "d-flex flex-wrap align-items-end gap-3",
+                           selectInput("gb_agg", "View", c("Day", "Week", "Month"), "Day", width = "120px"),
+                           numericInput("gb_stride", "Stride (m)", 0.75, 0.4, 1.2, 0.01, width = "110px"),
+                           numericInput("gb_kg", "Weight (kg)", 75, 30, 200, 1, width = "110px"),
+                           numericInput("gb_cm", "Height (cm)", 175, 120, 220, 1, width = "110px"),
+                           tags$span(class = "text-muted small pb-3", "stride, weight and height only feed the rough distance and calorie estimates")),
+                       uiOutput("gb_tiles"),
+                       grid2(sect("Distance walked (rough, km)", pH("gb_dist", 320)), sect("Active time (minutes)", pH("gb_active", 320)),
+                             sect("Stress score", pH("gb_stress", 320)), sect("SpO2 range per day", pH("gb_spo", 320)),
+                             sect("Calories burned, total (estimated)", pH("gb_kcal_tot", 320)), sect("Calories from activity", pH("gb_kcal_act", 320))),
+                       sect("Fitness: VO2max, your own estimate", pH("gb_vo2", 380),
+                            note = "The watch's own VO2max is deliberately not used. Dots = one estimate per steady run (running equation of the ACSM divided by the share of your heart-rate reserve used; only runs at 60-95 % of reserve count). Line = resting-heart-rate proxy by month (Uth). Both are rough, typically 10-15 % off in absolute terms, so trust the direction over months, not the number."),
                        grid2(sect("The day in numbers", uiOutput("arcs_day")), sect("The day on a clock", pH("p_clock", 380))),
                        sect("Step quality", pH("p_cls", 400),
                             note = "Walking bout = sustained cadence. 'Likely artefact' = steps below walking cadence while HR shows no response (<= your sedentary median + margin) - typical of typing and hand movement. 'Other' = slow movement that does raise HR."),
@@ -690,25 +705,12 @@ nav_panel("Metrics",
                        grid2( sect("Session trend statistics", tableOutput("tbl_ps")),
                               sect("Selected metric by month (box = spread of sessions)", pH("p_ps_month", 340))),
                        grid2(sect("Selected metric: all sports, monthly mean", pH("p_ps_all", 340)), sect("Selected metric by sport (each dot a session)", pH("p_sp_box", 340)))),
-             nav_panel("Recovery & advanced",
-                       sect("Recovery overview: every metric against your own baseline", pH("p_recov", 340),
-                            note = "Green = more favourable than your own recent baseline, red = less favourable (robust z-score of the previous 28-60 days, capped at +/-3, direction adjusted per metric). Rows appear as soon as the watch records that metric."),
-                       grid2(sect("HRV: nightly value vs your normal range", pH("p_hrv"), note = "Normal range = mean +/- 0.75 SD of ln(HRV) over the previous 60 nights; the 7-day mean is the line to watch (Plews 2013)."),
-                             sect("HRV variability (7-day coefficient of variation)", pH("p_hrv_cv"), note = "Rising day-to-day variability of HRV often accompanies accumulated fatigue; very low CV with a falling mean can too.")),
-                       grid2(sect("Skin temperature: nightly deviation from baseline", pH("p_temp"), note = "Deviation from the median of the previous 28 nights. Persistent shifts of a few tenths of a degree can accompany illness or the menstrual cycle; single nights are noise."),
-                             sect("Skin temperature: nightly mean", pH("p_temp_abs"))),
-                       grid2(sect("Sleep score", pH("p_ss_score", 300)), sect("Breathing rate in sleep", pH("p_ss_breath", 300))),
-                       grid2(sect("Respiratory disturbance index (RDI)", pH("p_ss_rdi", 300), note = "Dotted lines at 5 and 15 events/hour mirror the AASM mild/moderate apnea cut-offs for AHI. A watch estimate is a screening hint, not a diagnosis."),
-                             sect("Lowest SpO2 per night", pH("p_ss_spo", 300))),
-                       grid2(sect("Apnea events per night", pH("p_apnea", 300)), sect("ECG recordings", tableOutput("tbl_ecg"))),
-                       sect("Stress during sleep (HRV-derived score)", pH("p_px_stress", 320),
-                            note = "The watch's stress score is derived from heart-rate variability; its mean during sleep stands in for nightly HRV on devices that do not record an HRV value.")),
              nav_panel("Data & methods",
                        sect("Detected data source", tableOutput("tbl_src"), note = "Gadgetbridge writes each brand into its own tables; the app converts them into one common shape. Supported: Huawei/Honor and Huami (Amazfit, Zepp OS, Mi Band). If you use another brand, share the list of non-empty tables (shown below) so an adapter can be added."),
                        sect("What the scores are and are not", tableOutput("tbl_scores"), note = "Composite scores from commercial watches are mostly proprietary. These versions use only components with a scientific basis, show their formula, and compare you with yourself."),
                        sect("Reference values used on the Dashboard", tableOutput("tbl_refs"), note = "Rounded orientation values from the cited studies and guidelines; not diagnostic."),
                        sect("What your watch records", tableOutput("tbl_avail"),
-                            note = "Gadgetbridge already has tables for HRV, skin temperature, sleep statistics, apnea and ECG, so the 'Recovery & advanced' tab fills automatically once they contain rows. Units are assumed from the table layout (HRV in ms, temperature in deg C) and may need adjusting on first real data."),
+                            note = "Gadgetbridge already has tables for HRV, skin temperature, sleep statistics, apnea and ECG, so the recovery section at the bottom of the Heart tab fills automatically once they contain rows. Units are assumed from the table layout (HRV in ms, temperature in deg C) and may need adjusting on first real data."),
                        grid2(
                          sect("Raw stage codes (check the mapping)", tableOutput("tbl_codes"),
                               note = "Daytime codes = activity classes, night codes = sleep. Change the mapping under Profile & parameters."),
@@ -723,16 +725,20 @@ server <- function(input, output, session) {
   
   # ---- input handling --------------------------------------------------------
   src <- reactive({
-    req(input$src); p <- input$src$datapath; k <- sniff(p)
-    if (k == "db") return(list(db = p, fit = character()))
-    shiny::validate(shiny::need(k == "zip", "Please provide the Gadgetbridge .db (SQLite) or the export .zip"))
-    ex <- file.path(tempdir(), paste0("gb_", as.integer(Sys.time()))); dir.create(ex, TRUE, FALSE)
-    nm <- utils::unzip(p, list = TRUE)$Name
-    dbn <- nm[grepl("(^|/)database/Gadgetbridge$", nm)]
-    shiny::validate(shiny::need(length(dbn) >= 1, "No database/Gadgetbridge file inside this zip"))
-    fitn <- nm[grepl("\\.fit$", nm, ignore.case = TRUE)]
-    utils::unzip(p, files = c(dbn[1], fitn), exdir = ex)
-    list(db = file.path(ex, dbn[1]), fit = file.path(ex, fitn))
+    req(input$src); f <- input$src; dbs <- character(); fts <- character()
+    for (i in seq_len(nrow(f))) {
+      p <- f$datapath[i]; k <- sniff(p)
+      if (k == "db") { dbs <- c(dbs, p); next }
+      shiny::validate(shiny::need(k == "zip", paste0("Please provide Gadgetbridge .db (SQLite) files or export .zip files (", f$name[i], " is neither)")))
+      ex <- file.path(tempdir(), paste0("gb_", as.integer(Sys.time()), "_", i)); dir.create(ex, TRUE, FALSE)
+      nm <- utils::unzip(p, list = TRUE)$Name
+      dbn <- nm[grepl("(^|/)database/Gadgetbridge$", nm)]
+      shiny::validate(shiny::need(length(dbn) >= 1, paste0("No database/Gadgetbridge file inside ", f$name[i])))
+      fitn <- nm[grepl("\\.fit$", nm, ignore.case = TRUE)]
+      utils::unzip(p, files = c(dbn[1], fitn), exdir = ex)
+      dbs <- c(dbs, file.path(ex, dbn[1])); fts <- c(fts, file.path(ex, fitn))
+    }
+    list(db = dbs, fit = fts)
   })
   fit_paths <- reactive({
     p <- character()
@@ -752,19 +758,30 @@ server <- function(input, output, session) {
     res
   })
   
-  raw <- reactive({
-    f <- src()$db
+  read_one <- function(f, off) {      # one Gadgetbridge database -> list(parts, counts); workout ids are shifted by `off` so files never collide
     con <- DBI::dbConnect(RSQLite::SQLite(), f, flags = RSQLite::SQLITE_RO); on.exit(DBI::dbDisconnect(con))
     tb <- DBI::dbListTables(con)
     q <- function(t, sql) if (t %in% tb) DBI::dbGetQuery(con, sql) else data.frame()
     cnt <- vapply(tb, function(t) as.numeric(DBI::dbGetQuery(con, paste0('SELECT COUNT(*) n FROM "', t, '"'))$n), numeric(1))
     n <- function(t) { v <- cnt[t]; if (is.na(v)) 0 else v }
     fams <- c(if (n("HUAWEI_ACTIVITY_SAMPLE") > 0) "huawei", if (n("MI_BAND_ACTIVITY_SAMPLE") + n("HUAMI_EXTENDED_ACTIVITY_SAMPLE") > 0) "huami")
-    shiny::validate(shiny::need(length(fams) > 0, paste0("No supported activity data found. Supported so far: Huawei/Honor and Huami (Amazfit, Zepp OS, Mi Band). Non-empty tables in this file: ",
-                                                         paste(names(cnt)[cnt > 0], collapse = ", "))))
     parts <- list(); if ("huawei" %in% fams) parts$huawei <- adapt_huawei(q); if ("huami" %in% fams) parts$huami <- adapt_huami(q)
-    last <- vapply(parts, function(p) { a <- p$act[p$act$src == 11, ]; if (nrow(a)) max(a$ts) else 0 }, numeric(1)); parts <- parts[order(-last)]   # newest watch wins where two overlap
-    out <- merge_parts(parts); out$counts <- cnt; out$family <- names(parts); out
+    parts <- lapply(parts, function(p) {
+      if (nrow(p$wk)) { p$wk <- p$wk[, !vapply(p$wk, function(x) inherits(x, "blob") || is.list(x), logical(1)), drop = FALSE]
+      if ("WORKOUT_ID" %in% names(p$wk)) p$wk$WORKOUT_ID <- p$wk$WORKOUT_ID + off }
+      if (nrow(p$wd)) p$wd$id <- p$wd$id + off
+      if (nrow(p$pace)) p$pace$id <- p$pace$id + off
+      p })
+    list(parts = parts, cnt = cnt)
+  }
+  raw <- reactive({
+    dbs <- src()$db; res <- lapply(seq_along(dbs), function(i) read_one(dbs[i], (i - 1) * 1e7))
+    allc <- unlist(lapply(res, function(r) r$cnt)); cnt <- tapply(allc, names(allc), sum); cnt <- setNames(as.numeric(cnt), names(cnt))
+    parts <- do.call(c, lapply(res, function(r) r$parts))
+    shiny::validate(shiny::need(length(parts) > 0, paste0("No supported activity data found. Supported so far: Huawei/Honor and Huami (Amazfit, Zepp OS, Mi Band). Non-empty tables in these files: ",
+                                                          paste(names(cnt)[cnt > 0], collapse = ", "))))
+    last <- vapply(parts, function(p) { a <- p$act[p$act$src == 11, ]; if (nrow(a)) max(a$ts) else 0 }, numeric(1)); parts <- parts[order(-last)]   # newest data wins where two overlap
+    out <- merge_parts(parts); out$counts <- cnt; out$family <- unique(names(parts)); out
   })
   observeEvent(raw(), {
     u <- raw()$user
@@ -797,10 +814,16 @@ server <- function(input, output, session) {
   sed <- reactive({ m <- M(); md(m$hr[m$steps == 0 & is.na(in_sleep(m$t, SL()$ses))]) })
   SL <- reactive({
     a <- raw()$act; st <- a[a$src == 13, ]; un <- a[a$src == 10, ]     # source 10 = sleep with begin/end only (no stages)
+    sg <- raw()$sstage; ss <- data.frame(start = numeric(), end = numeric(), code = numeric(), unst = logical())
+    if (!is.null(sg) && nrow(sg)) {     # TruSleep stages (Fit 5 Pro): 1 light, 2 REM, 3 deep, 4 awake, one row per minute -> merged into segments
+      sg <- sg[order(sg$ts), ]; g <- cumsum(c(TRUE, diff(sg$ts) != 60 | diff(sg$stage) != 0))
+      ss <- data.frame(start = as.vector(tapply(sg$ts, g, min)), end = as.vector(tapply(sg$ts, g, max)) + 60,
+                       code = 1000 + as.vector(tapply(sg$stage, g, function(x) x[1])), unst = FALSE)
+    }
     sleep_sessions(rbind(data.frame(start = st$ts, end = st$ots, code = st$kind, unst = rep(FALSE, nrow(st))),
-                         data.frame(start = un$ts, end = un$ots, code = rep(-10, nrow(un)), unst = rep(TRUE, nrow(un)))),
-                   as.numeric(input$c_light), as.numeric(input$c_deep), as.numeric(input$c_rem),
-                   as.numeric(input$c_awake), input$gap, input$nap * 60, input$tz)
+                         data.frame(start = un$ts, end = un$ots, code = rep(-10, nrow(un)), unst = rep(TRUE, nrow(un))), ss),
+                   c(as.numeric(input$c_light), 1001), c(as.numeric(input$c_deep), 1003), c(as.numeric(input$c_rem), 1002),
+                   c(as.numeric(input$c_awake), 1004), input$gap, input$nap * 60, input$tz)
   })
   M2 <- reactive({
     m <- classify_steps(M(), input$cad, input$blen, sed(), input$art_margin)
@@ -1067,7 +1090,7 @@ server <- function(input, output, session) {
       bn <- if (nrow(r$base)) r$base$name[bi] else rep(NA_character_, length(s))
       bk <- if (nrow(r$base)) r$base$kind[bi] else rep(NA_real_, length(s))
       out <- data.frame(key = paste0("db", col("WORKOUT_ID")), start = s,
-                        name = ifelse(is.na(bn), paste("Workout", col("WORKOUT_ID")), bn), sport = sport_label(bk),
+                        name = ifelse(is.na(bn), paste("Workout", col("WORKOUT_ID") %% 1e7), bn), sport = sport_label(bk),
                         dur = col("TOTAL_TIME") / 60, kcal = col("CALORIES"), dist = col("DISTANCE") / 1000, ae = col("WORKOUT_AEROBIC_EFFECT") / 10,
                         ane = col("WORKOUT_ANAEROBIC_EFFECT") / 10, rec = col("RECOVERY_TIME") / 60, db = col("WORKOUT_ID"), fit = NA_integer_, stringsAsFactors = FALSE)
     }
@@ -1449,7 +1472,8 @@ server <- function(input, output, session) {
   SS <- reactive({
     s <- ADV()$sstat; shiny::validate(shiny::need(!is.null(s) && nrow(s) > 0, "No nightly sleep statistics yet - they appear here as soon as the watch records them."))
     col <- function(n) if (n %in% names(s)) s[[n]] else rep(NA_real_, nrow(s))
-    data.frame(day = as.Date(as.POSIXct(tsec(col("TIMESTAMP")), origin = "1970-01-01", tz = input$tz), tz = input$tz), score = col("SLEEP_SCORE"), rdi = col("RDI"),
+    wk <- col("WAKEUP_TIME"); tsn <- ifelse(!is.na(wk) & wk > 0, wk, col("TIMESTAMP"))     # key the night by the wake-up time
+    data.frame(day = as.Date(as.POSIXct(tsec(tsn), origin = "1970-01-01", tz = input$tz), tz = input$tz), score = col("SLEEP_SCORE"), rdi = col("RDI"),
                breath = col("AVG_BREATH_RATE"), spo_min = col("MIN_OXYGEN_SATURATION"))
   })
   output$tbl_avail <- renderTable({
@@ -1537,393 +1561,538 @@ server <- function(input, output, session) {
   })
   
   # ================= HEALTH-APP HOME (added by merge_app.R) =================
-last_full <- function(d) { x <- d$day[!d$partial]; if (length(x)) max(x) else max(d$day) }
-home_day <- reactive({ d <- Dly(); x <- input$home_day; if (is.null(x) || !(x %in% d$day)) last_full(d) else x })
-observe({ d <- Dly(); updateDateInput(session, "home_day", value = last_full(d), min = min(d$day), max = max(d$day)) })
-observeEvent(input$day_prev, updateDateInput(session, "home_day", value = home_day() - 1))
-observeEvent(input$day_next, updateDateInput(session, "home_day", value = home_day() + 1))
-observeEvent(input$goto, nav_select("tab", input$goto))
-hm <- function(h) if (is.na(h)) "-" else { m <- round(h * 60); sprintf("%d h %02d", m %/% 60, m %% 60) }
-spark <- function(y, col, w = 220, h = 38) {
-  y <- y[!is.na(y)]; if (length(y) < 2) return("")
-  r <- range(y); s <- if (diff(r) == 0) 1 else diff(r)
-  xs <- seq(2, w - 2, length.out = length(y)); ys <- h - 4 - (y - r[1]) / s * (h - 8)
-  HTML(sprintf('<svg width="100%%" height="%d" viewBox="0 0 %d %d" preserveAspectRatio="none"><polyline fill="none" stroke="%s" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" points="%s"/><circle cx="%.1f" cy="%.1f" r="3.5" fill="%s"/></svg>',
-               h, w, h, col, paste(sprintf("%.1f,%.1f", xs, ys), collapse = " "), tail(xs, 1), tail(ys, 1), col))
-}
-ring_svg <- function(f, cols) {
-  rs <- c(88, 68, 48); out <- ""
-  for (i in 1:3) { c0 <- 2 * pi * rs[i]; fr <- if (is.na(f[i])) 0 else min(max(f[i], 0), 1)
-  out <- paste0(out, sprintf('<circle cx="100" cy="100" r="%d" fill="none" stroke="%s" stroke-opacity=".18" stroke-width="15"/>', rs[i], cols[i]),
-                if (fr > 0) sprintf('<circle cx="100" cy="100" r="%d" fill="none" stroke="%s" stroke-width="15" stroke-linecap="round" stroke-dasharray="%.1f %.1f" transform="rotate(-90 100 100)"/>', rs[i], cols[i], fr * c0, c0) else "") }
-  HTML(sprintf('<svg viewBox="0 0 200 200" width="230" height="230">%s</svg>', out))
-}
-HOME <- reactive({
-  d <- Dly(); day <- home_day(); i <- match(day, d$day); req(!is.na(i))
-  list(r = d[i, ], w = d[max(1, i - 6):i, ], day = day, S = tryCatch(SC(), error = function(e) NULL))
-})
-tile <- function(goto, label, val, unit, sub, col, y, extra = NULL)
-  tags$div(class = "tile", onclick = sprintf("Shiny.setInputValue('goto','%s',{priority:'event'})", goto),
-           tags$div(class = "tile-h", style = paste0("color:", col), label),
-           tags$div(tags$span(class = "tile-v", val), tags$span(class = "tile-u", unit)),
-           tags$div(class = "tile-s", sub), extra, spark(y, col))
-output$home_tiles <- renderUI({
-  th <- TH(); H <- HOME(); r <- H$r; w <- H$w; p <- th$pal
-  m <- Mr(); m <- m[m$day == H$day & !is.na(m$hr), ]
-  rhr_v <- if (!is.na(r$rhr_w)) r$rhr_w else r$hr_p5
-  s <- SES(); s <- if (is.null(s)) s else s[s$wake_date == H$day & s$kind == "Night", ]
-  sbar <- NULL
-  if (!is.null(s) && nrow(s)) { s <- s[which.max(s$asleep), ]; v <- c(Deep = s$deep, Light = s$light, REM = s$rem, Awake = s$window - s$asleep); v <- v / max(sum(v), 1) * 100
-  sbar <- div(class = "sbar", lapply(names(v), function(n) div(style = sprintf("width:%.1f%%;background:%s", v[[n]], STAGE_COL[[n]])))) }
-  rd <- if (is.null(H$S)) NA_real_ else H$S$readiness[match(H$day, H$S$day)]
-  rd7 <- if (is.null(H$S)) NA_real_ else tail(H$S$readiness[H$S$day <= H$day], 7)
-  div(class = "tiles",
-      tile("Steps", "Steps", fmt(r$steps), "", sprintf("7-day average %s", fmt(mn(w$steps))), p[3], w$steps),
-      tile("Heart", "Resting heart rate", fmt(rhr_v), "bpm",
-           if (nrow(m)) sprintf("today %.0f - %.0f bpm", min(m$hr), max(m$hr)) else "no heart rate today", p[4], if (!is.na(r$rhr_w)) w$rhr_w else w$hr_p5),
-      tile("Sleep", "Sleep", hm(r$asleep_h), "", sprintf("efficiency %s %%", fmt(r$eff)), p[5], w$asleep_h, sbar),
-      tile("Heart", "Stress", fmt(r$stress), "", sprintf("%s %% of the day medium or high", fmt(r$stress_hi)), p[2], w$stress),
-      tile("Workouts & training", "Active energy", fmt(r$kcal), "kcal", sprintf("%s active minutes", fmt(r$mem)), p[6], w$kcal),
-      tile("Recovery & advanced", "Readiness", fmt(rd), "/ 100", "against your own normal", p[1], rd7))
-})
-output$p_home_hr <- renderPlotly({
-  th <- TH(); m <- Mr(); m <- m[m$day == home_day() & !is.na(m$hr), ]; req(nrow(m) > 0)
-  m$b <- floor(m$t / 300) * 300; a <- m %>% group_by(b) %>% summarise(lo = min(hr), hi = max(hr), hr = median(hr), .groups = "drop")
-  plot_ly(x = ws(a$b, input$tz)) %>%
-    add_ribbons(ymin = a$lo, ymax = a$hi, line = list(width = 0), fillcolor = "rgba(248,113,113,.18)", name = "range") %>%
-    add_lines(y = a$hr, name = "heart rate", line = list(color = th$pal[4], width = 2.2, shape = "spline")) %>% style_plot(th, NULL, "bpm")
-})
-sleep_chart <- function(th, ss, g) {
-  tz <- input$tz; g <- g[order(g$start), ]
-  have <- intersect(c("Awake", "REM", "Light", "Deep", "Unstaged"), unique(g$stage))
-  lab <- c(Awake = "Awake", REM = "REM", Light = "Light", Deep = "Deep", Unstaged = "Asleep (no stages)")[have]
-  lv <- setNames(rev(seq_along(have)), have)
-  clk <- function(t) format(as.POSIXct(t, origin = "1970-01-01", tz = tz), "%H:%M")
-  p1 <- plot_ly() %>% add_lines(x = ws(c(rbind(g$start, g$end)), tz), y = unname(c(rbind(lv[g$stage], lv[g$stage]))),
-                                line = list(color = "rgba(150,160,175,.5)", width = 1.5), hoverinfo = "none", showlegend = FALSE)
-  for (st in have) { z <- g[g$stage == st, ]
-  p1 <- p1 %>% add_segments(x = ws(z$start, tz), xend = ws(z$end, tz), y = lv[[st]], yend = lv[[st]], showlegend = FALSE,
-                            line = list(color = STAGE_COL[[st]], width = 22), hoverinfo = "text",
-                            text = sprintf("%s: %s - %s (%.0f min)", lab[[st]], clk(z$start), clk(z$end), z$dur)) }
-  tot <- ss$deep + ss$light + ss$rem
-  head <- sprintf("<b>%s asleep</b>  |  in bed %s  |  efficiency %.0f%%", hm(ss$asleep / 60), hm(ss$window / 60), ss$eff)
-  sub <- if (tot > 0) sprintf("Deep %.0f%%  |  Light %.0f%%  |  REM %.0f%% of sleep", 100 * ss$deep / tot, 100 * ss$light / tot, 100 * ss$rem / tot) else
-    "The watch recorded when you slept but no sleep stages for this night"
-  ax0 <- list(gridcolor = th$grid, zeroline = FALSE, showline = FALSE, ticks = "")
-  m <- M2(); m <- m[m$t >= ss$start & m$t <= ss$end & !is.na(m$hr), ]
-  if (nrow(m) > 3) {
-    p2 <- plot_ly(x = ws(m$t, tz), y = m$hr, type = "scatter", mode = "lines", fill = "tozeroy", fillcolor = "rgba(248,113,113,.12)",
-                  line = list(color = th$pal[4], width = 1.6), hoverinfo = "y", showlegend = FALSE) %>%
-      add_markers(x = ws(m$t[which.min(m$hr)], tz), y = min(m$hr), marker = list(color = th$pal[4], size = 9), hoverinfo = "text",
-                  text = sprintf("lowest %.0f bpm", min(m$hr)), showlegend = FALSE)
-    p <- plotly::subplot(p1, p2, nrows = 2, heights = c(.7, .3), shareX = TRUE, titleY = FALSE) %>%
-      plotly::layout(yaxis2 = c(ax0, list(title = "bpm", range = c(min(m$hr) - 5, max(m$hr) + 5))),
-                     xaxis2 = list(tickformat = "%H:%M", gridcolor = th$grid, zeroline = FALSE))
-  } else p <- p1
-  p %>% plotly::layout(paper_bgcolor = "rgba(0,0,0,0)", plot_bgcolor = "rgba(0,0,0,0)", font = list(color = th$fg, size = 12),
-                       title = list(text = paste0(head, "<br><sup>", sub, "</sup>"), x = 0, xanchor = "left", font = list(size = 14)),
-                       margin = list(t = 80, l = 120, r = 15, b = 40), hovermode = "closest", showlegend = FALSE,
-                       xaxis = list(tickformat = "%H:%M", gridcolor = th$grid, zeroline = FALSE),
-                       yaxis = c(ax0, list(tickvals = unname(lv), ticktext = unname(lab), range = c(.4, length(have) + .6)))) %>%
-    plotly::config(displayModeBar = FALSE)
-}
-output$p_hypno <- renderPlotly({
-  th <- TH(); req(input$night); s <- SL()$ses; sg <- SL()$seg
-  ss <- s[s$sid == as.numeric(input$night), ]; req(nrow(ss) == 1); g <- sg[sg$sid == ss$sid, ]; req(nrow(g) > 0)
-  sleep_chart(th, ss, g)
-})
-output$p_home_sleep <- renderPlotly({
-  th <- TH(); s <- SL()$ses; sg <- SL()$seg; shiny::validate(shiny::need(!is.null(s), "No night recorded."))
-  s <- s[s$wake_date == home_day() & s$kind == "Night", ]; shiny::validate(shiny::need(nrow(s) > 0, "No night recorded for this day."))
-  s <- s[which.max(s$asleep), ]; g <- sg[sg$sid == s$sid, ]; req(nrow(g) > 0)
-  sleep_chart(th, s, g)
-})
-output$p_hr_box <- renderPlotly({
-  th <- TH(); D <- DASH(); m <- M2(); m <- m[m$day %in% D$cur$day & !is.na(m$hr), ]; req(nrow(m) > 0)
-  m$g <- grp_days(m$day); m$state <- ifelse(is.na(m$sidx), "Awake", "Asleep"); cols <- c(Awake = th$pal[2], Asleep = th$pal[5]); p <- plot_ly()
-  for (s in names(cols)) {
-    z <- m[m$state == s, ]; if (!nrow(z)) next
-    p <- p %>% add_trace(data = thin(z), x = ~g, y = ~hr, type = "box", boxpoints = FALSE, name = s, legendgroup = s,
-                         marker = list(color = cols[[s]]), line = list(color = cols[[s]], width = 1.4))
-    a <- z %>% group_by(g) %>% summarise(med = median(hr), d = min(day), .groups = "drop") %>% arrange(d)
-    if (nrow(a) >= 3) {
-      p <- p %>% add_lines(x = a$g, y = roll_fun(a$med, min(7, nrow(a)), mean, 2), name = paste(s, "median, rolling"), legendgroup = s,
-                           line = list(color = cols[[s]], width = 3, shape = "spline"))
-      ts <- trend_stats(a$d, a$med)
-      if (!is.na(ts$slope)) p <- p %>% add_lines(x = a$g, y = ts$icpt + ts$slope * as.numeric(a$d), legendgroup = s,
-                                                 name = sprintf("%s trend %+.1f bpm / month", s, ts$slope * 30), line = list(color = cols[[s]], dash = "dash", width = 2))
+  last_full <- function(d) { x <- d$day[!d$partial]; if (length(x)) max(x) else max(d$day) }
+  home_day <- reactive({ d <- Dly(); x <- input$home_day; if (is.null(x) || !(x %in% d$day)) last_full(d) else x })
+  observe({ d <- Dly(); updateDateInput(session, "home_day", value = last_full(d), min = min(d$day), max = max(d$day)) })
+  observeEvent(input$day_prev, updateDateInput(session, "home_day", value = home_day() - 1))
+  observeEvent(input$day_next, updateDateInput(session, "home_day", value = home_day() + 1))
+  observeEvent(input$goto, nav_select("tab", input$goto))
+  hm <- function(h) if (is.na(h)) "-" else { m <- round(h * 60); sprintf("%d h %02d", m %/% 60, m %% 60) }
+  spark <- function(y, col, w = 220, h = 38) {
+    y <- y[!is.na(y)]; if (length(y) < 2) return("")
+    r <- range(y); s <- if (diff(r) == 0) 1 else diff(r)
+    xs <- seq(2, w - 2, length.out = length(y)); ys <- h - 4 - (y - r[1]) / s * (h - 8)
+    HTML(sprintf('<svg width="100%%" height="%d" viewBox="0 0 %d %d" preserveAspectRatio="none"><polyline fill="none" stroke="%s" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" points="%s"/><circle cx="%.1f" cy="%.1f" r="3.5" fill="%s"/></svg>',
+                 h, w, h, col, paste(sprintf("%.1f,%.1f", xs, ys), collapse = " "), tail(xs, 1), tail(ys, 1), col))
+  }
+  ring_svg <- function(f, cols) {
+    rs <- c(88, 68, 48); out <- ""
+    for (i in 1:3) { c0 <- 2 * pi * rs[i]; fr <- if (is.na(f[i])) 0 else min(max(f[i], 0), 1)
+    out <- paste0(out, sprintf('<circle cx="100" cy="100" r="%d" fill="none" stroke="%s" stroke-opacity=".18" stroke-width="15"/>', rs[i], cols[i]),
+                  if (fr > 0) sprintf('<circle cx="100" cy="100" r="%d" fill="none" stroke="%s" stroke-width="15" stroke-linecap="round" stroke-dasharray="%.1f %.1f" transform="rotate(-90 100 100)"/>', rs[i], cols[i], fr * c0, c0) else "") }
+    HTML(sprintf('<svg viewBox="0 0 200 200" width="230" height="230">%s</svg>', out))
+  }
+  HOME <- reactive({
+    d <- Dly(); day <- home_day(); i <- match(day, d$day); req(!is.na(i))
+    list(r = d[i, ], w = d[max(1, i - 6):i, ], day = day, S = tryCatch(SC(), error = function(e) NULL))
+  })
+  tile <- function(goto, label, val, unit, sub, col, y, extra = NULL)
+    tags$div(class = "tile", onclick = sprintf("Shiny.setInputValue('goto','%s',{priority:'event'})", goto),
+             tags$div(class = "tile-h", style = paste0("color:", col), label),
+             tags$div(tags$span(class = "tile-v", val), tags$span(class = "tile-u", unit)),
+             tags$div(class = "tile-s", sub), extra, spark(y, col))
+  output$home_tiles <- renderUI({
+    th <- TH(); H <- HOME(); r <- H$r; w <- H$w; p <- th$pal
+    m <- Mr(); m <- m[m$day == H$day & !is.na(m$hr), ]
+    rhr_v <- if (!is.na(r$rhr_w)) r$rhr_w else r$hr_p5
+    s <- SES(); s <- if (is.null(s)) s else s[s$wake_date == H$day & s$kind == "Night", ]
+    sbar <- NULL
+    if (!is.null(s) && nrow(s)) { s <- s[which.max(s$asleep), ]; v <- c(Deep = s$deep, Light = s$light, REM = s$rem, Awake = s$window - s$asleep); v <- v / max(sum(v), 1) * 100
+    sbar <- div(class = "sbar", lapply(names(v), function(n) div(style = sprintf("width:%.1f%%;background:%s", v[[n]], STAGE_COL[[n]])))) }
+    rd <- if (is.null(H$S)) NA_real_ else H$S$readiness[match(H$day, H$S$day)]
+    rd7 <- if (is.null(H$S)) NA_real_ else tail(H$S$readiness[H$S$day <= H$day], 7)
+    div(class = "tiles",
+        tile("Activity", "Steps", fmt(r$steps), "", sprintf("7-day average %s", fmt(mn(w$steps))), p[3], w$steps),
+        tile("Heart", "Resting heart rate", fmt(rhr_v), "bpm",
+             if (nrow(m)) sprintf("today %.0f - %.0f bpm", min(m$hr), max(m$hr)) else "no heart rate today", p[4], if (!is.na(r$rhr_w)) w$rhr_w else w$hr_p5),
+        tile("Sleep", "Sleep", hm(r$asleep_h), "", sprintf("efficiency %s %%", fmt(r$eff)), p[5], w$asleep_h, sbar),
+        tile("Heart", "Stress", fmt(r$stress), "", sprintf("%s %% of the day medium or high", fmt(r$stress_hi)), p[2], w$stress),
+        tile("Workouts & training", "Active energy", fmt(r$kcal), "kcal", sprintf("%s active minutes", fmt(r$mem)), p[6], w$kcal),
+        tile("Heart", "Readiness", fmt(rd), "/ 100", "against your own normal", p[1], rd7))
+  })
+  # ---- Today: readiness week, vitals in your usual range, energy reserve, heart rate by hour ----------------------
+  EN_CHARGE <- 0.125; EN_BASE <- 0.012; EN_ACT <- 0.7; EN_STRESS <- 0.0008    # energy reserve model constants (points per minute), see "Data & methods"
+  VITAL_COL <- c(ok = "#22c55e", out = "#f59e0b", none = "#9ca3af", bad = "#ef4444")
+  vital_series <- reactive({
+    d <- Dly(); h <- tryCatch(HRVN(), error = function(e) NULL); tp <- tryCatch(TEMPN(), error = function(e) NULL); ss <- tryCatch(SS(), error = function(e) NULL)
+    pos <- function(x) ifelse(!is.na(x) & x > 0, x, NA_real_)
+    mk <- function(lab, unit, dg, day, v) list(lab = lab, unit = unit, dg = dg, day = if (is.null(day)) as.Date(character()) else day, v = if (is.null(v)) numeric() else v)
+    list(mk("Resting heart rate", "bpm", 0, d$day, pos(ifelse(is.na(d$rhr_w), d$hr_p5, d$rhr_w))),
+         mk("HRV", "ms", 0, h$day, h$v),
+         mk("SpO2", "%", 1, d$day, pos(d$spo_mean)),
+         mk("Skin temperature", "\u00b0C", 1, tp$day, tp$v),
+         mk("Breathing rate", "/ min", 0, ss$day, pos(ss$breath)))
+  })
+  output$home_vitals <- renderUI({
+    day <- home_day(); S <- vital_series()
+    R <- lapply(S, function(s) {
+      v <- if (length(s$day)) s$v[match(day, s$day)] else NA_real_; v <- if (length(v)) v[1] else NA_real_
+      hs <- s$v[s$day >= day - 30 & s$day < day & !is.na(s$v)]
+      r <- c(s, list(val = v, lo = NA_real_, hi = NA_real_, med = NA_real_))
+      if (length(hs) >= 7) { r$lo <- unname(quantile(hs, .1)); r$hi <- unname(quantile(hs, .9)); r$med <- median(hs) }
+      r$out <- !is.na(v) && !is.na(r$lo) && (v < r$lo || v > r$hi); r })
+    nv <- sum(vapply(R, function(r) !is.na(r$val), logical(1))); nr <- sum(vapply(R, function(r) !is.na(r$val) && !is.na(r$lo), logical(1)))
+    no <- vapply(R, function(r) isTRUE(r$out), logical(1))
+    head <- if (nv == 0) "No vitals recorded" else if (nr == 0) "Learning your usual range" else if (!any(no)) "All in your usual range" else sprintf("%d outside your usual range", sum(no))
+    hcol <- if (any(no)) VITAL_COL[["out"]] else if (nr > 0) VITAL_COL[["ok"]] else VITAL_COL[["none"]]
+    pill <- function(r) {
+      has <- !is.na(r$val); rng <- !is.na(r$lo)
+      col <- if (!has) VITAL_COL[["none"]] else if (!rng) VITAL_COL[["none"]] else if (r$out) VITAL_COL[["out"]] else VITAL_COL[["ok"]]
+      if (rng) { sp <- max(r$hi - r$lo, abs(r$med) * 0.02, 1e-6); dom <- c(min(r$lo, r$val, na.rm = TRUE) - .7 * sp, max(r$hi, r$val, na.rm = TRUE) + .7 * sp)
+      ps <- function(z) pmin(pmax(100 * (z - dom[1]) / (dom[2] - dom[1]), 0), 100) }
+      tags$div(style = "display:flex;flex-direction:column;align-items:center;flex:1 1 0;min-width:0;gap:4px;",
+               tags$div(style = "font-size:.72rem;opacity:.75;text-align:center;min-height:3.5em;line-height:1.15", r$lab),
+               tags$div(style = "position:relative;width:26px;height:120px;border-radius:13px;background:rgba(127,127,127,.18);",
+                        if (rng) tags$div(style = sprintf("position:absolute;left:0;right:0;bottom:%.1f%%;height:%.1f%%;background:rgba(34,197,94,.30);", ps(r$lo), ps(r$hi) - ps(r$lo))),
+                        if (has) tags$div(style = sprintf("position:absolute;left:3px;width:20px;height:20px;border-radius:50%%;background:%s;bottom:calc(%.1f%% - 10px);", col, if (rng) ps(r$val) else 50))),
+               tags$div(style = "font-weight:600;", if (has) fmt(r$val, r$dg) else "-"),
+               tags$div(style = "font-size:.7rem;opacity:.6;margin-top:-4px;", r$unit),
+               if (rng) tags$div(style = "font-size:.65rem;opacity:.55;", sprintf("usual %s-%s", fmt(r$lo, r$dg), fmt(r$hi, r$dg))))
     }
+    tags$div(
+      tags$div(style = "display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 16px;",
+               tags$div(style = sprintf("font-size:1.35rem;font-weight:600;color:%s;line-height:1.2", hcol), head),
+               tags$div(class = "small", if (any(no)) paste(vapply(R[no], function(r) r$lab, character(1)), collapse = ", ")),
+               if (nv > nr) tags$div(class = "text-muted small", sprintf("%d of %d vitals need about a week of history first", nv - nr, nv))),
+      tags$div(style = "display:flex;gap:4px;justify-content:space-between;margin-top:14px;", lapply(R, pill)),
+      tags$p(class = "text-muted small mb-0 mt-3", "Green band = middle 80 % of your own values over the 30 days before. Orange = outside it. Not a medical assessment."))
+  })
+  output$home_week <- renderUI({
+    H <- HOME(); S <- H$S; shiny::validate(shiny::need(!is.null(S) && nrow(S) > 0, "Not enough data for a readiness score yet."))
+    days <- H$day - 6:0; v <- S$readiness[match(days, S$day)]
+    col <- ifelse(is.na(v), VITAL_COL[["none"]], ifelse(v < 40, VITAL_COL[["bad"]], ifelse(v < 70, VITAL_COL[["out"]], VITAL_COL[["ok"]])))
+    pillw <- function(i) tags$div(style = "display:flex;flex-direction:column;align-items:center;gap:3px;flex:1 1 0;min-width:0;",
+                                  tags$div(style = "position:relative;width:24px;height:110px;border-radius:12px;background:rgba(127,127,127,.18);",
+                                           if (!is.na(v[i])) tags$div(style = sprintf("position:absolute;left:2px;width:20px;height:20px;border-radius:50%%;background:%s;bottom:calc(%.1f%% - 10px);", col[i], min(max(v[i], 0), 100)))),
+                                  tags$div(style = sprintf("font-size:.78rem;%s", if (i == 7) sprintf("font-weight:700;color:%s;", TH()$pal[4]) else "opacity:.75;"), format(days[i], "%d")),
+                                  tags$div(style = "font-size:.65rem;opacity:.55;margin-top:-3px;", format(days[i], "%a")))
+    tags$div(
+      tags$div(style = "display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 16px;",
+               tags$div(style = "font-size:1.35rem;font-weight:600;line-height:1.2;", sprintf("%s / 100", fmt(v[7]))),
+               tags$div(class = "small", "readiness today"),
+               tags$div(class = "text-muted small", sprintf("7-day average %s, against your own normal", fmt(mn(v))))),
+      tags$div(style = "display:flex;gap:4px;justify-content:space-between;margin-top:14px;", lapply(1:7, pillw)),
+      tags$p(class = "text-muted small mb-0 mt-3", "Green from 70, amber 40 to 70, red below 40. The highlighted day is the one picked above."))
+  })
+  energy_sim <- function(d_from, d_to) {      # replay the energy reserve from the start of d_from (level 60) to the end of d_to, 5-minute steps
+    tz <- input$tz; hm <- hrmax(); h0 <- rhr()
+    m <- M2(); m <- m[m$day >= d_from & m$day <= d_to, ]; req(nrow(m) > 0)
+    st0 <- as.numeric(as.POSIXct(as.character(d_from), tz = tz)); en <- as.numeric(as.POSIXct(as.character(d_to + 1), tz = tz))
+    nb <- as.integer(round((en - st0) / 300)); b <- as.integer(floor((m$t - st0) / 300)) + 1L
+    sv <- raw()$stress; s <- rep(30, nrow(m))
+    if (nrow(sv)) { sv <- sv[order(sv$ts), ]; j <- pmax(findInterval(m$t, sv$ts), 1L); s <- ifelse(m$t - sv$ts[j] <= 5400 & m$t >= sv$ts[j], sv$stress[j], 30) }
+    ihr <- ifelse(is.na(m$hr), 0, pmin(pmax((m$hr - h0) / (hm - h0), 0), 1)); stg <- as.character(m$stage)
+    cw <- ifelse(stg %in% "Deep", 1.3, ifelse(stg %in% "REM", 1, ifelse(stg %in% "Awake", .25, .9)))
+    delta <- ifelse(!is.na(m$sidx), EN_CHARGE * cw, -(EN_BASE + EN_ACT * ihr^2 + EN_STRESS * pmax(s - 30, 0)))
+    ok <- b >= 1L & b <= nb; dv <- tapply(delta[ok], b[ok], sum); inc <- numeric(nb); inc[as.integer(names(dv))] <- as.numeric(dv)
+    lev <- numeric(nb); eff <- numeric(nb); l <- 60
+    for (i in seq_len(nb)) { nl <- min(100, max(0, l + inc[i])); eff[i] <- nl - l; lev[i] <- nl; l <- nl }
+    list(st0 = st0, nb = nb, lev = lev, eff = eff, m = m, tz = tz)
   }
-  p %>% plotly::layout(boxmode = "group") %>% style_plot(th, NULL, "heart rate (bpm)") %>% plotly::layout(xaxis = list(type = "category"), hovermode = "closest")
-})
-WKI <- c("#9ca3af", "#fde68a", "#fbbf24", "#f97316", "#ef4444", "#991b1b")
-tl_cols <- function(light) c(if (light) "#e5e7eb" else "#1c222b", "#586272", "#a7f3d0", "#22c55e", "#f0a35e", "#6cb6ff", "#c792ea", "#2f5fd0", "#4f7cf0", WKI)
-TLCODE <- c("No data", "Idle", "Light movement", "Walking", "Awake in sleep", "Light sleep", "REM sleep", "Deep sleep", "Asleep (no stages)",
-            "Workout (no heart rate)", "Workout: very light (< 60% HRmax)", "Workout: light (60-70%)", "Workout: moderate (70-80%)", "Workout: hard (80-90%)", "Workout: maximal (90%+)")
-TLH <- 560
-build_Z <- function(days) {       # 288 five-minute cells x days, integer activity codes; highest code wins inside a cell
-  tz <- input$tz; nd <- length(days); Z <- matrix(0, 288, nd); m <- M2(); m <- m[m$day %in% days, ]
-  st <- as.numeric(as.POSIXct(as.character(days), tz = tz)); d <- NULL
-  if (nrow(m)) {
-    col <- match(m$day, days); mm <- pmin(pmax(round((m$t - st[col]) / 60), 0), 1439)
-    code <- ifelse(m$cls == "bout", 3, ifelse(m$cls == "other", 2, 1))
-    code <- ifelse(!is.na(m$stage), unname(c(Awake = 4, Light = 5, REM = 6, Deep = 7, Unstaged = 8)[m$stage]), code)
-    d <- data.frame(b = mm %/% 5 + 1, col = col, code = code)
+  EN <- reactive({
+    day <- home_day(); S <- energy_sim(day - 9, day); m <- S$m; req(any(m$day == day))
+    i0 <- as.integer(round((as.numeric(as.POSIXct(as.character(day), tz = S$tz)) - S$st0) / 300)) + 1L
+    ld <- max(m$t[m$day == day]); last <- min(S$nb, as.integer(floor((ld - S$st0) / 300)) + 1L); idx <- i0:max(i0, last)
+    list(t = S$st0 + (idx - 1) * 300, lev = S$lev[idx], charged = sum(S$eff[idx][S$eff[idx] > 0]), drained = -sum(S$eff[idx][S$eff[idx] < 0]), end = S$lev[idx[length(idx)]], tz = S$tz)
+  })
+  energy_days <- function(d1, d2) {           # per day: charged, drained, end-of-day and lowest level (used by the weekly / monthly report)
+    S <- energy_sim(d1 - 9, d2)
+    do.call(rbind, lapply(seq(d1, d2, by = "day"), function(dy) {
+      a <- as.integer(round((as.numeric(as.POSIXct(as.character(dy), tz = S$tz)) - S$st0) / 300)) + 1L
+      z <- min(as.integer(round((as.numeric(as.POSIXct(as.character(dy + 1), tz = S$tz)) - S$st0) / 300)), S$nb); z <- max(z, a)
+      e <- S$eff[a:z]; data.frame(day = dy, has = any(S$m$day == dy), charged = sum(e[e > 0]), drained = -sum(e[e < 0]), end = S$lev[z], low = min(S$lev[a:z])) }))
   }
-  w <- Wm()
-  if (nrow(w)) {
-    bin <- ifelse(is.na(w$pct_avg), 0, 1 + findInterval(w$pct_avg, c(60, 70, 80, 90)))
-    wd <- do.call(rbind, lapply(seq_len(nrow(w)), function(i) {
-      t <- w$start[i] + 60 * (0:max(0, ceiling(w$dur[i]) - 1)); dy <- as.Date(as.POSIXct(t, origin = "1970-01-01", tz = tz), tz = tz)
-      cl <- match(dy, days); ok <- !is.na(cl); if (!any(ok)) return(NULL)
-      data.frame(b = pmin(pmax(round((t[ok] - st[cl[ok]]) / 60), 0), 1439) %/% 5 + 1, col = cl[ok], code = 9 + bin[i]) }))
-    d <- rbind(d, wd)
+  hr_hours <- function(d1, d2) {              # typical 24-hour heart-rate profile over a period: per hour the median of the daily lowest / median / highest reading
+    tz <- input$tz; m <- M2(); m <- m[m$day >= d1 & m$day <= d2 & !is.na(m$hr), ]; req(nrow(m) > 0)
+    m$h <- pmin(pmax(floor((m$t - as.numeric(as.POSIXct(as.character(m$day), tz = tz))) / 3600), 0), 23)
+    a <- m %>% group_by(day, h) %>% summarise(lo = min(hr), hi = max(hr), med = median(hr), sl = mean(!is.na(sidx)), .groups = "drop")
+    a %>% group_by(h) %>% summarise(lo = median(lo), med = median(med), hi = median(hi), sl = mean(sl), n = n(), .groups = "drop")
   }
-  if (is.null(d) || !nrow(d)) return(Z)
-  d <- d[order(d$code), ]; Z[cbind(d$b, d$col)] <- d$code; Z
-}
-TLM <- reactive({
-  m <- M2(); m <- m[inr(m$day), ]; req(nrow(m) > 0)
-  n <- switch(input$tl_win %||% "Last 90 days", "Last 31 days" = 31, "Last 90 days" = 90, 1e5)
-  last <- max(m$day); days <- seq(max(min(m$day), last - n + 1), last, by = "day")
-  list(Z = build_Z(days), days = days)
-})
-output$tl_ui <- renderUI({
-  T <- TLM(); nd <- length(T$days); cols <- tl_cols(input$theme == "Light"); hrs <- seq(0, 24, 3)
-  labs <- lapply(hrs, function(h) tags$div(style = sprintf("position:absolute;right:6px;top:calc(46px + (%dpx - 72px) * %f - 8px);font-size:.72rem;opacity:.65", TLH, h / 24), sprintf("%02d:00", as.integer(h))))
-  ln <- c("Idle" = 2, "Light movement" = 3, "Walking" = 4, "Light sleep" = 6, "Deep sleep" = 8, "REM" = 7, "Awake in sleep" = 5, "No data" = 1,
-          "Workout < 60% HRmax" = 11, "60-70%" = 12, "70-80%" = 13, "80-90%" = 14, "90%+" = 15, "Workout, no HR" = 10)
-  chips <- lapply(names(ln), function(n) tags$span(class = "tl-chip", tags$i(style = paste0("background:", cols[ln[[n]]])), n))
-  tagList(
-    tags$div(style = sprintf("display:flex;height:%dpx", TLH),
-             tags$div(style = sprintf("position:relative;flex:none;width:52px;height:%dpx", TLH), labs),
-             tags$div(id = "tl_scroll", style = "overflow-x:auto;flex:1;min-width:0;",
-                      tags$div(style = sprintf("min-width:%dpx;", nd * 28), plotlyOutput("p_tl", width = "100%", height = sprintf("%dpx", TLH))))),
-    tags$div(class = "d-flex flex-wrap gap-3 mt-2", chips),
-    tags$script(HTML("setTimeout(function(){var e=document.getElementById('tl_scroll'); if(e){e.scrollLeft=e.scrollWidth;}}, 700);")))
-})
-output$p_tl <- renderPlotly({
-  th <- TH(); T <- TLM(); nd <- length(T$days); cols <- tl_cols(input$theme == "Light"); n <- length(cols)
-  cs <- unlist(lapply(seq_len(n), function(i) list(c((i - 1) / n, cols[i]), c(i / n, cols[i]))), recursive = FALSE)
-  hh <- ((0:287) * 5) %/% 60; mi <- ((0:287) * 5) %% 60
-  tx <- matrix(paste0(rep(format(T$days, "%a %d %b"), each = 288), "  ", sprintf("%02d:%02d", rep(hh, nd), rep(mi, nd)), "<br>", TLCODE[T$Z + 1]), 288, nd)
-  d0 <- as.character(T$days); dd <- format(T$days, "%d"); pf <- T$days %in% perfect_days(); tt <- paste0(dd, "<br>", ifelse(pf, "<span style='color:#fbbf24'>\u2605</span>", substr(format(T$days, "%a"), 1, 2)))
-  first <- which(dd == "01"); mk <- unique(c(1, first))
-  shapes <- lapply(first[first > 1], function(i) list(type = "line", xref = "x", x0 = i - 1.5, x1 = i - 1.5, yref = "paper", y0 = 0, y1 = 1, line = list(color = th$fg, width = 1, dash = "dot")))
-  ann <- lapply(mk, function(i) list(x = i - 1.4, y = 0, xref = "x", yref = "paper", xanchor = "left", yanchor = "top", yshift = -4, showarrow = FALSE,
-                                     text = paste0("<b>", format(T$days[i], "%b %Y"), "</b>"), font = list(size = 11, color = th$fg)))
-  plot_ly(source = "tl", x = d0, y = (0:287) * 5 / 60 + 2.5 / 60, z = T$Z, type = "heatmap", zmin = -.5, zmax = n - .5, colorscale = cs, showscale = FALSE,
-          xgap = 3, ygap = 0, text = tx, hoverinfo = "text") %>%
-    plotly::layout(paper_bgcolor = "rgba(0,0,0,0)", plot_bgcolor = "rgba(0,0,0,0)", font = list(color = th$fg, size = 11), dragmode = FALSE,
-                   margin = list(l = 0, r = 0, t = 46, b = 26), shapes = shapes, annotations = ann,
-                   xaxis = list(type = "category", side = "top", tickmode = "array", tickvals = d0, ticktext = tt, tickfont = list(size = 10), showgrid = FALSE, ticks = "", fixedrange = TRUE),
-                   yaxis = list(range = c(24, 0), showticklabels = FALSE, showgrid = FALSE, zeroline = FALSE, fixedrange = TRUE)) %>%
-    plotly::config(displayModeBar = FALSE) %>% plotly::event_register("plotly_click")
-})
-output$p_tl_tot <- renderPlotly({       # daily totals behind the timeline (hidden in an accordion by default)
-  th <- TH(); T <- TLM(); Z <- T$Z; cl <- tl_cols(input$theme == "Light"); hrs <- function(lo, hi) 5 * colSums(Z >= lo & Z <= hi) / 60
-  p <- plot_ly(x = as.character(T$days))
-  for (s in list(list("Sleep", 5, 8, cl[6]), list("Awake in sleep", 4, 4, cl[5]), list("Workout", 9, 14, cl[14]),
-                 list("Walking", 3, 3, cl[4]), list("Light movement", 2, 2, cl[3]), list("Idle", 1, 1, cl[2])))
-    p <- p %>% add_bars(y = hrs(s[[2]], s[[3]]), name = s[[1]], marker = list(color = s[[4]]))
-  p %>% plotly::layout(barmode = "stack") %>% style_plot(th, NULL, "hours recorded")
-})
-MWK <- reactive({
-  w <- Wm(); shiny::validate(shiny::need(nrow(w) > 0, "No workouts.")); req(input$mon); w <- w[format(w$day, "%Y-%m") == input$mon, ]
-  shiny::validate(shiny::need(nrow(w) > 0, "No workouts this month."))
-  w$lab <- paste0(format(as.POSIXct(w$start, origin = "1970-01-01", tz = input$tz), "%a %d %b %H:%M"), "<br>", w$sport, ", ", round(w$dur), " min"); w
-})
-output$p_mon_wk_hr <- renderPlotly({
-  th <- TH(); w <- MWK()
-  d <- rbind(data.frame(sport = w$sport, v = w$avg_hr, k = "Average HR", lab = w$lab), data.frame(sport = w$sport, v = w$p99_hr, k = "Peak HR", lab = w$lab))
-  d <- d[!is.na(d$v), ]; shiny::validate(shiny::need(nrow(d) > 0, "No heart rate for these workouts."))
-  plot_ly(d, x = ~sport, y = ~v, color = ~k, colors = c(`Average HR` = th$pal[1], `Peak HR` = th$pal[4]), type = "box", boxpoints = "all", jitter = .5, pointpos = 0,
-          text = ~lab, hoverinfo = "text+y", marker = list(size = 8, opacity = .85)) %>%
-    plotly::layout(boxmode = "group") %>% style_plot(th, NULL, "bpm") %>% plotly::layout(hovermode = "closest")
-})
-output$p_mon_wk_eff <- renderPlotly({
-  th <- TH(); w <- MWK()
-  mk <- function(v, nm, col) plot_ly(x = w$sport, y = v, type = "box", name = nm, boxpoints = "all", jitter = .5, pointpos = 0, text = w$lab, hoverinfo = "text+y",
-                                     fillcolor = "rgba(127,127,127,.10)", line = list(color = col), marker = list(color = col, size = 8))
-  ax <- function(t) list(title = t, gridcolor = th$grid, zeroline = FALSE)
-  plotly::subplot(mk(w$dur, "minutes", th$pal[3]), mk(w$kcal, "kcal", th$pal[2]), mk(w$trimp, "TRIMP", th$pal[5]), nrows = 1, margin = 0.05, titleY = FALSE) %>%
-    plotly::layout(paper_bgcolor = "rgba(0,0,0,0)", plot_bgcolor = "rgba(0,0,0,0)", font = list(color = th$fg), showlegend = FALSE, hovermode = "closest",
-                   margin = list(t = 10, l = 55, r = 15, b = 40), yaxis = ax("minutes"), yaxis2 = ax("kcal"), yaxis3 = ax("TRIMP")) %>%
-    plotly::config(displayModeBar = FALSE)
-})
-ring_svg2 <- function(f, cols, size = 230) {
-  rs <- c(88, 68, 48); out <- ""
-  for (i in 1:3) { c0 <- 2 * pi * rs[i]; fr <- if (is.na(f[i])) 0 else min(max(f[i], 0), 1)
-  out <- paste0(out, sprintf('<circle cx="100" cy="100" r="%d" fill="none" stroke="%s" stroke-opacity=".18" stroke-width="15"/>', rs[i], cols[i]),
-                if (fr > 0) sprintf('<circle cx="100" cy="100" r="%d" fill="none" stroke="%s" stroke-width="15" stroke-linecap="round" stroke-dasharray="%.1f %.1f" transform="rotate(-90 100 100)"/>', rs[i], cols[i], fr * c0, c0) else "") }
-  HTML(sprintf('<svg viewBox="0 0 200 200" width="%d" height="%d">%s</svg>', size, size, out))
-}
-arc_svg <- function(frac, col, val, lab) {   # semicircle gauge like the Gadgetbridge app
-  f <- if (is.na(frac)) 0 else min(max(frac, 0), .999); r <- 60; cx <- 80; cy <- 82
-  pt <- function(a) sprintf("%.1f %.1f", cx - r * cos(a), cy - r * sin(a))
-  fg <- if (f > 0.002) sprintf('<path d="M %s A %d %d 0 0 1 %s" fill="none" stroke="%s" stroke-width="14" stroke-linecap="round"/>', pt(0), r, r, pt(pi * f), col) else ""
-  HTML(sprintf('<svg viewBox="0 0 160 112" width="100%%" style="max-width:210px"><path d="M %s A %d %d 0 0 1 %s" fill="none" stroke="%s" stroke-opacity=".18" stroke-width="14" stroke-linecap="round"/>%s<text x="80" y="80" text-anchor="middle" font-size="22" font-weight="700" fill="currentColor">%s</text><text x="80" y="102" text-anchor="middle" font-size="11" fill="currentColor" opacity=".65">%s</text></svg>',
-               pt(0), r, r, pt(pi), col, fg, val, lab))
-}
-output$p_clock <- renderPlotly({            # the circular 24 h widget for the selected day
-  th <- TH(); day <- home_day(); z <- build_Z(day)[, 1]; cl <- tl_cols(input$theme == "Light"); hh <- ((0:287) * 5) %/% 60; mi <- ((0:287) * 5) %% 60
-  plot_ly(type = "barpolar", r = rep(1, 288), theta = (0:287) * 1.25 + .625, width = rep(1.25, 288), marker = list(color = cl[z + 1], line = list(width = 0)),
-          text = sprintf("%02d:%02d  %s", hh, mi, TLCODE[z + 1]), hoverinfo = "text") %>%
-    plotly::layout(paper_bgcolor = "rgba(0,0,0,0)", font = list(color = th$fg), showlegend = FALSE, margin = list(t = 40, b = 20, l = 40, r = 40),
-                   title = list(text = format(day, "%A %d %B"), x = .5, font = list(size = 13)),
-                   polar = list(bgcolor = "rgba(0,0,0,0)", hole = .55, radialaxis = list(visible = FALSE, range = c(0, 1)),
-                                angularaxis = list(rotation = 90, direction = "clockwise", tickmode = "array", tickvals = seq(0, 315, 45),
-                                                   ticktext = c("0", "3", "6", "9", "12", "15", "18", "21"), gridcolor = th$grid, linecolor = "rgba(0,0,0,0)"))) %>%
-    plotly::config(displayModeBar = FALSE)
-})
-output$p_donut <- renderPlotly({            # sleep stages of the selected night as a ring
-  th <- TH(); s <- SL()$ses; shiny::validate(shiny::need(!is.null(s), "No night recorded."))
-  s <- s[s$wake_date == home_day() & s$kind == "Night", ]; shiny::validate(shiny::need(nrow(s) > 0, "No night recorded for this day.")); s <- s[which.max(s$asleep), ]
-  v <- c(Deep = s$deep, Light = s$light, REM = s$rem, `Asleep (no stages)` = s$unst, Awake = s$window - s$asleep); v <- v[v > 0.5]
-  cl <- c(Deep = STAGE_COL[["Deep"]], Light = STAGE_COL[["Light"]], REM = STAGE_COL[["REM"]], `Asleep (no stages)` = STAGE_COL[["Unstaged"]], Awake = STAGE_COL[["Awake"]])
-  plot_ly(labels = names(v), values = as.numeric(v), type = "pie", hole = .68, sort = FALSE, direction = "clockwise", textinfo = "percent",
-          marker = list(colors = unname(cl[names(v)]), line = list(color = th$bg, width = 2)), hovertemplate = "%{label}: %{value:.0f} min<extra></extra>") %>%
-    plotly::layout(paper_bgcolor = "rgba(0,0,0,0)", font = list(color = th$fg), margin = list(t = 10, b = 10), legend = list(orientation = "h", x = .1, y = -.05),
-                   annotations = list(list(text = sprintf("<b>%s</b><br>asleep", hm(s$asleep / 60)), showarrow = FALSE, x = .5, y = .5, xref = "paper", yref = "paper", font = list(size = 22, color = th$fg)))) %>%
-    plotly::config(displayModeBar = FALSE)
-})
-output$p_wk_cal <- renderPlotly({           # training calendar: one cell per day, weeks left to right, colour = workout load
-  th <- TH(); w <- Wm(); shiny::validate(shiny::need(nrow(w) > 0, "No workouts in range.")); d <- Dly()
-  days <- seq(min(d$day), max(d$day), by = "day"); a <- tapply(w$trimp, as.character(w$day), sum, na.rm = TRUE)
-  ld <- as.numeric(a[as.character(days)]); ld[is.na(ld)] <- 0; wk <- as.Date(cut(days, "week")); wd <- as.integer(format(days, "%u")); xs <- sort(unique(wk))
-  z <- matrix(NA_real_, 7, length(xs)); z[cbind(wd, match(wk, xs))] <- ld
-  tx <- matrix("", 7, length(xs)); tx[cbind(wd, match(wk, xs))] <- sprintf("%s<br>load %.0f", format(days, "%a %d %b"), ld)
-  plot_ly(x = as.character(xs), y = DAYS, z = z, type = "heatmap", zmin = 0, zmax = max(ld, 1), xgap = 3, ygap = 3, showscale = FALSE, text = tx, hoverinfo = "text",
-          colorscale = list(c(0, "rgba(127,127,127,.15)"), c(.0009, "rgba(127,127,127,.15)"), c(.001, "#fde68a"), c(.5, "#f97316"), c(1, "#991b1b"))) %>%
-    style_plot(th, NULL, NULL) %>% plotly::layout(hovermode = "closest", yaxis = list(type = "category", categoryorder = "array", categoryarray = DAYS, autorange = "reversed"))
-})
-gb_agg <- function(day, y, how, f = mean) {
-  if (how == "Day") return(data.frame(x = as.character(day), v = y, stringsAsFactors = FALSE))
-  k <- if (how == "Week") as.character(as.Date(cut(day, "week"))) else format(day, "%Y-%m")
-  a <- tapply(y, k, function(z) if (all(is.na(z))) NA_real_ else f(z, na.rm = TRUE)); data.frame(x = names(a), v = as.numeric(a), stringsAsFactors = FALSE)
-}
-gb_plot <- function(y, ytitle, col, type = "bar", colfun = NULL, goal = NULL) {
-  th <- TH(); d <- Dt(); a <- gb_agg(d$day, y, input$gb_agg); a <- a[!is.na(a$v), ]
-  shiny::validate(shiny::need(nrow(a) > 0, "No data for this metric in the selected range."))
-  cl <- if (is.null(colfun)) col else colfun(a$v); p <- plot_ly(x = a$x)
-  p <- if (type == "bar") add_bars(p, y = a$v, marker = list(color = cl)) else
-    add_trace(p, y = a$v, type = "scatter", mode = "lines+markers", line = list(color = col, width = 2.5, shape = "spline"), marker = list(color = col, size = 6))
-  if (!is.null(goal)) p <- p %>% plotly::layout(shapes = list(hline(goal, th$fg)))
-  style_plot(p, th, NULL, ytitle) %>% plotly::layout(xaxis = list(type = "category"))
-}
-bmr_est <- function() 10 * input$gb_kg + 6.25 * input$gb_cm - 5 * input$age + (if (input$sex == "m") 5 else -161)
-output$gb_dist <- renderPlotly(gb_plot(Dt()$steps * input$gb_stride / 1000, "km", TH()$pal[3]))
-output$gb_active <- renderPlotly(gb_plot(Dt()$mem, "moderate-equivalent minutes", TH()$pal[2], goal = input$act_goal))
-output$gb_stress <- renderPlotly(gb_plot(Dt()$stress, "stress score", TH()$pal[2],
-                                         colfun = function(v) ifelse(v < 30, "#34d399", ifelse(v < 60, "#60a5fa", ifelse(v < 80, "#fbbf24", "#ef4444")))))
-output$gb_kcal_tot <- renderPlotly({
-  th <- TH(); d <- Dt(); A <- gb_agg(d$day, d$kcal, input$gb_agg); A <- A[!is.na(A$v), ]; shiny::validate(shiny::need(nrow(A) > 0, "No calorie data in range."))
-  plot_ly(x = A$x) %>% add_bars(y = rep(bmr_est(), nrow(A)), name = "resting (estimated)", marker = list(color = th$pal[1])) %>%
-    add_bars(y = A$v, name = "active (watch)", marker = list(color = th$pal[2])) %>%
-    plotly::layout(barmode = "stack") %>% style_plot(th, NULL, "kcal") %>% plotly::layout(xaxis = list(type = "category"))
-})
-output$gb_kcal_act <- renderPlotly({
-  th <- TH(); d <- Dt(); w <- Wm(); wk <- rep(0, nrow(d))
-  if (nrow(w)) { a <- tapply(w$kcal, as.character(w$day), sum, na.rm = TRUE); wk <- as.numeric(a[as.character(d$day)]); wk[is.na(wk)] <- 0 }
-  A <- gb_agg(d$day, d$kcal, input$gb_agg); B <- gb_agg(d$day, wk, input$gb_agg); shiny::validate(shiny::need(any(!is.na(A$v)), "No calorie data in range."))
-  plot_ly(x = A$x) %>% add_bars(y = A$v, name = "active kcal (watch)", marker = list(color = th$pal[2])) %>%
-    add_trace(x = B$x, y = B$v, type = "scatter", mode = "lines+markers", name = "workouts (summaries)", line = list(color = th$pal[4], width = 2), marker = list(color = th$pal[4])) %>%
-    style_plot(th, NULL, "kcal") %>% plotly::layout(xaxis = list(type = "category"))
-})
-output$gb_spo <- renderPlotly({
-  th <- TH(); m <- M2(); m <- m[inr(m$day) & !is.na(m$spo), ]; shiny::validate(shiny::need(nrow(m) > 0, "No SpO2 readings in range."))
-  k <- switch(input$gb_agg, Day = as.character(m$day), Week = as.character(as.Date(cut(m$day, "week"))), Month = format(m$day, "%Y-%m"))
-  a <- data.frame(k = k, spo = m$spo) %>% group_by(k) %>% summarise(lo = min(spo), hi = max(spo), avg = mean(spo), .groups = "drop")
-  plot_ly(a) %>% add_segments(x = ~k, xend = ~k, y = ~lo, yend = ~hi, line = list(color = th$pal[1], width = 10), name = "range", hoverinfo = "none") %>%
-    add_markers(x = ~k, y = ~avg, marker = list(color = th$pal[3], size = 8), name = "mean", text = ~sprintf("%.0f %% mean, %.0f-%.0f", avg, lo, hi), hoverinfo = "text") %>%
-    style_plot(th, NULL, "SpO2 (%)") %>% plotly::layout(xaxis = list(type = "category"), hovermode = "closest")
-})
-VO2R <- reactive({
-  w <- Wm(); w <- w[w$sport %in% c("Running", "Treadmill") & !is.na(w$speed) & !is.na(w$avg_hr) & w$dur >= 10, ]
-  if (!nrow(w)) return(NULL); w <- w[order(w$start), ]
-  hmx <- hrmax(); h0 <- rhr(); vo2 <- 0.2 * w$speed * 1000 / 60 + 3.5; frac <- (w$avg_hr - h0) / (hmx - h0)
-  w$est <- ifelse(frac >= .6 & frac <= .95, (vo2 - 3.5) / frac + 3.5, NA_real_); w
-})
-output$gb_vo2 <- renderPlotly({
-  th <- TH(); d <- Dt(); w <- VO2R(); p <- plot_ly()
-  mo <- d %>% group_by(mon = format(day, "%Y-%m")) %>% summarise(u = mn(vo2), .groups = "drop"); mo <- mo[!is.na(mo$u), ]
-  shiny::validate(shiny::need((!is.null(w) && any(!is.na(w$est))) || nrow(mo) > 0, "Needs heart rate data, or runs with distance and heart rate."))
-  if (nrow(mo)) p <- p %>% add_trace(x = paste0(mo$mon, "-15"), y = mo$u, type = "scatter", mode = "lines+markers", name = "resting-HR proxy (monthly)", line = list(color = th$pal[5], width = 2.5), marker = list(color = th$pal[5]))
-  if (!is.null(w) && any(!is.na(w$est))) {
-    w <- w[!is.na(w$est), ]
-    p <- p %>% add_markers(x = as.character(w$day), y = w$est, name = "run estimate", marker = list(color = th$pal[2], size = 9, opacity = .8),
-                           text = sprintf("%s: %.0f ml/kg/min<br>%.1f km/h, %.0f bpm", format(w$day, "%d %b"), w$est, w$speed, w$avg_hr), hoverinfo = "text")
-    if (nrow(w) >= 3) p <- p %>% add_lines(x = as.character(w$day), y = roll_fun(w$est, 3, mean, 1), name = "3-run mean", line = list(color = th$pal[2], width = 2.5))
-    ts <- trend_stats(w$day, w$est)
-    if (!is.na(ts$slope)) p <- p %>% add_lines(x = as.character(w$day), y = ts$icpt + ts$slope * as.numeric(w$day), name = sprintf("trend %+.1f / month", ts$slope * 30), line = list(color = th$pal[4], dash = "dash"))
+  output$home_energy_txt <- renderUI({
+    E <- EN(); big <- function(x, lab, col) tags$div(tags$div(style = sprintf("font-size:1.7rem;font-weight:600;line-height:1.1;color:%s", col), x), tags$div(class = "text-muted small", lab))
+    tags$div(style = "display:flex;gap:28px;flex-wrap:wrap;align-items:flex-end;",
+             big(sprintf("%.0f", E$end), "energy reserve, 0-100", "inherit"), big(sprintf("+%.0f", E$charged), "charged", VITAL_COL[["ok"]]), big(sprintf("\u2212%.0f", E$drained), "drained", VITAL_COL[["out"]]))
+  })
+  output$p_home_energy <- renderPlotly({
+    th <- TH(); E <- EN(); day <- home_day(); tz <- input$tz; ses <- SL()$ses
+    sh <- list(); t0 <- E$t[1]; t1 <- E$t[length(E$t)]
+    if (!is.null(ses) && nrow(ses)) for (i in which(ses$end > t0 & ses$start < t1))
+      sh[[length(sh) + 1]] <- list(type = "rect", xref = "x", yref = "paper", x0 = ws(max(ses$start[i], t0), tz), x1 = ws(min(ses$end[i], t1), tz), y0 = 0, y1 = 1, fillcolor = "rgba(122,162,247,.14)", line = list(width = 0), layer = "below")
+    plot_ly(x = ws(E$t, tz), y = E$lev, type = "scatter", mode = "lines", fill = "tozeroy", fillcolor = "rgba(34,197,94,.18)", line = list(color = VITAL_COL[["ok"]], width = 2.4),
+            hovertemplate = "%{x|%H:%M}: %{y:.0f}<extra></extra>", name = "energy") %>%
+      plotly::layout(shapes = sh, showlegend = FALSE) %>% style_plot(th, NULL, "energy reserve") %>%
+      plotly::layout(yaxis = list(range = c(0, 100)), xaxis = list(tickformat = "%H:%M"))
+  })
+  output$p_home_hrh <- renderPlotly({
+    th <- TH(); day <- home_day(); tz <- input$tz; m <- M2(); m <- m[m$day == day & !is.na(m$hr), ]; req(nrow(m) > 0)
+    st <- as.numeric(as.POSIXct(as.character(day), tz = tz)); m$h <- pmin(pmax(floor((m$t - st) / 3600), 0), 23)
+    a <- m %>% group_by(h) %>% summarise(lo = min(hr), hi = max(hr), med = median(hr), sl = mean(!is.na(sidx)), .groups = "drop")
+    p <- plot_ly(); cols <- c(Awake = th$pal[4], Asleep = th$pal[1])
+    for (s in c("Awake", "Asleep")) { z <- a[(a$sl >= .5) == (s == "Asleep"), ]; if (!nrow(z)) next
+    p <- p %>% add_bars(x = z$h, y = pmax(z$hi - z$lo, 1), base = z$lo, width = .62, name = s, marker = list(color = cols[[s]]),
+                        hovertext = sprintf("%02d:00 - %d to %d bpm (median %d)", z$h, round(z$lo), round(z$hi), round(z$med)), hoverinfo = "text") }
+    lt <- m[which.max(m$t), ]
+    p %>% add_markers(x = a$h, y = a$med, name = "median", marker = list(color = th$fg, size = 5), hoverinfo = "skip") %>%
+      add_annotations(x = lt$h, y = lt$hr, text = sprintf("latest %d", round(lt$hr)), showarrow = TRUE, arrowhead = 0, ax = 0, ay = -26, font = list(color = th$fg, size = 11)) %>%
+      style_plot(th, NULL, "heart rate (bpm)") %>%
+      plotly::layout(barmode = "overlay", xaxis = list(tickmode = "array", tickvals = c(0, 3, 6, 9, 12, 15, 18, 21), ticktext = sprintf("%02d:00", c(0, 3, 6, 9, 12, 15, 18, 21)), range = c(-.6, 23.6)))
+  })
+  output$p_home_hr <- renderPlotly({
+    th <- TH(); m <- Mr(); m <- m[m$day == home_day() & !is.na(m$hr), ]; req(nrow(m) > 0)
+    m$b <- floor(m$t / 300) * 300; a <- m %>% group_by(b) %>% summarise(lo = min(hr), hi = max(hr), hr = median(hr), .groups = "drop")
+    plot_ly(x = ws(a$b, input$tz)) %>%
+      add_ribbons(ymin = a$lo, ymax = a$hi, line = list(width = 0), fillcolor = "rgba(248,113,113,.18)", name = "range") %>%
+      add_lines(y = a$hr, name = "heart rate", line = list(color = th$pal[4], width = 2.2, shape = "spline")) %>% style_plot(th, NULL, "bpm")
+  })
+  sleep_chart <- function(th, ss, g) {
+    tz <- input$tz; g <- g[order(g$start), ]
+    have <- intersect(c("Awake", "REM", "Light", "Deep", "Unstaged"), unique(g$stage))
+    lab <- c(Awake = "Awake", REM = "REM", Light = "Light", Deep = "Deep", Unstaged = "Asleep (no stages)")[have]
+    lv <- setNames(rev(seq_along(have)), have)
+    clk <- function(t) format(as.POSIXct(t, origin = "1970-01-01", tz = tz), "%H:%M")
+    p1 <- plot_ly() %>% add_lines(x = ws(c(rbind(g$start, g$end)), tz), y = unname(c(rbind(lv[g$stage], lv[g$stage]))),
+                                  line = list(color = "rgba(150,160,175,.5)", width = 1.5), hoverinfo = "none", showlegend = FALSE)
+    for (st in have) { z <- g[g$stage == st, ]
+    p1 <- p1 %>% add_segments(x = ws(z$start, tz), xend = ws(z$end, tz), y = lv[[st]], yend = lv[[st]], showlegend = FALSE,
+                              line = list(color = STAGE_COL[[st]], width = 22), hoverinfo = "text",
+                              text = sprintf("%s: %s - %s (%.0f min)", lab[[st]], clk(z$start), clk(z$end), z$dur)) }
+    tot <- ss$deep + ss$light + ss$rem
+    head <- sprintf("<b>%s asleep</b>  |  in bed %s  |  efficiency %.0f%%", hm(ss$asleep / 60), hm(ss$window / 60), ss$eff)
+    sub <- if (tot > 0) sprintf("Deep %.0f%%  |  Light %.0f%%  |  REM %.0f%% of sleep", 100 * ss$deep / tot, 100 * ss$light / tot, 100 * ss$rem / tot) else
+      "The watch recorded when you slept but no sleep stages for this night"
+    ax0 <- list(gridcolor = th$grid, zeroline = FALSE, showline = FALSE, ticks = "")
+    m <- M2(); m <- m[m$t >= ss$start & m$t <= ss$end & !is.na(m$hr), ]
+    if (nrow(m) > 3) {
+      p2 <- plot_ly(x = ws(m$t, tz), y = m$hr, type = "scatter", mode = "lines", fill = "tozeroy", fillcolor = "rgba(248,113,113,.12)",
+                    line = list(color = th$pal[4], width = 1.6), hoverinfo = "y", showlegend = FALSE) %>%
+        add_markers(x = ws(m$t[which.min(m$hr)], tz), y = min(m$hr), marker = list(color = th$pal[4], size = 9), hoverinfo = "text",
+                    text = sprintf("lowest %.0f bpm", min(m$hr)), showlegend = FALSE)
+      p <- plotly::subplot(p1, p2, nrows = 2, heights = c(.7, .3), shareX = TRUE, titleY = FALSE) %>%
+        plotly::layout(yaxis2 = c(ax0, list(title = "bpm", range = c(min(m$hr) - 5, max(m$hr) + 5))),
+                       xaxis2 = list(tickformat = "%H:%M", gridcolor = th$grid, zeroline = FALSE))
+    } else p <- p1
+    p %>% plotly::layout(paper_bgcolor = "rgba(0,0,0,0)", plot_bgcolor = "rgba(0,0,0,0)", font = list(color = th$fg, size = 12),
+                         title = list(text = paste0(head, "<br><sup>", sub, "</sup>"), x = 0, xanchor = "left", font = list(size = 14)),
+                         margin = list(t = 80, l = 120, r = 15, b = 40), hovermode = "closest", showlegend = FALSE,
+                         xaxis = list(tickformat = "%H:%M", gridcolor = th$grid, zeroline = FALSE),
+                         yaxis = c(ax0, list(tickvals = unname(lv), ticktext = unname(lab), range = c(.4, length(have) + .6)))) %>%
+      plotly::config(displayModeBar = FALSE)
   }
-  style_plot(p, th, NULL, "ml/kg/min (estimate)") %>% plotly::layout(hovermode = "closest")
-})
-output$gb_tiles <- renderUI({
-  th <- TH(); d <- Dt(); p <- th$pal; l14 <- function(x) tail(x, 14); dk <- d$steps * input$gb_stride / 1000
-  spo <- M2(); spo <- spo[inr(spo$day) & !is.na(spo$spo), ]
-  v <- tryCatch(VO2R(), error = function(e) NULL); vlast <- if (is.null(v) || !any(!is.na(v$est))) NA_real_ else tail(v$est[!is.na(v$est)], 1)
-  div(class = "tiles",
-      tile("Metrics", "Distance walked", fmt(mn(dk), 1), "km / day", "rough: steps x stride", p[3], l14(dk)),
-      tile("Metrics", "Active time", fmt(mn(d$mem)), "min / day", sprintf("goal %d min", input$act_goal), p[2], l14(d$mem)),
-      tile("Metrics", "Stress", fmt(mn(d$stress)), "", "mean score", p[6], l14(d$stress)),
-      tile("Metrics", "SpO2", if (nrow(spo)) fmt(mean(spo$spo)) else "-", "%", if (nrow(spo)) sprintf("lowest %s %%", fmt(min(spo$spo))) else "no readings", p[1], NULL),
-      tile("Metrics", "Energy, estimated", fmt(bmr_est() + mn(d$kcal)), "kcal / day", sprintf("resting %s + active %s", fmt(bmr_est()), fmt(mn(d$kcal))), p[4], l14(d$kcal)),
-      tile("Metrics", "VO2max, own estimate", fmt(vlast, 1), "ml/kg/min", "from your runs, not the watch", p[5], NULL))
-})
-perfect_days <- reactive({
-  d <- Dly(); ok <- !d$partial & !is.na(d$steps) & !is.na(d$mem) & !is.na(d$asleep_h) & d$steps >= input$goal & d$mem >= input$act_goal & d$asleep_h >= input$need
-  d$day[ok]
-})
-star_pts <- function(cx = 100, cy = 100, ro = 26, ri = 11) {
-  a <- seq(-pi / 2, by = pi / 5, length.out = 10); r <- rep(c(ro, ri), 5); paste(sprintf("%.1f,%.1f", cx + r * cos(a), cy + r * sin(a)), collapse = " ")
-}
-ring_svg3 <- function(f, cols, size = 74, perfect = FALSE) {
-  s <- as.character(ring_svg2(f, cols, size))
-  if (perfect) {
-    extra <- sprintf('<polygon class="star" points="%s" fill="#fbbf24" stroke="#f59e0b" stroke-width="2" stroke-linejoin="round"/><circle class="tw" cx="76" cy="76" r="3" fill="#fde68a"/><circle class="tw tw2" cx="126" cy="80" r="2.5" fill="#fde68a"/><circle class="tw tw3" cx="118" cy="128" r="3" fill="#fde68a"/>', star_pts())
-    s <- sub("</svg>", paste0(extra, "</svg>"), s, fixed = TRUE)
+  output$p_hypno <- renderPlotly({
+    th <- TH(); req(input$night); s <- SL()$ses; sg <- SL()$seg
+    ss <- s[s$sid == as.numeric(input$night), ]; req(nrow(ss) == 1); g <- sg[sg$sid == ss$sid, ]; req(nrow(g) > 0)
+    sleep_chart(th, ss, g)
+  })
+  output$p_home_sleep <- renderPlotly({
+    th <- TH(); s <- SL()$ses; sg <- SL()$seg; shiny::validate(shiny::need(!is.null(s), "No night recorded."))
+    s <- s[s$wake_date == home_day() & s$kind == "Night", ]; shiny::validate(shiny::need(nrow(s) > 0, "No night recorded for this day."))
+    s <- s[which.max(s$asleep), ]; g <- sg[sg$sid == s$sid, ]; req(nrow(g) > 0)
+    sleep_chart(th, s, g)
+  })
+  output$p_hr_box <- renderPlotly({
+    th <- TH(); D <- DASH(); m <- M2(); m <- m[m$day %in% D$cur$day & !is.na(m$hr), ]; req(nrow(m) > 0)
+    m$g <- grp_days(m$day); m$state <- ifelse(is.na(m$sidx), "Awake", "Asleep"); cols <- c(Awake = th$pal[2], Asleep = th$pal[5]); p <- plot_ly()
+    for (s in names(cols)) {
+      z <- m[m$state == s, ]; if (!nrow(z)) next
+      p <- p %>% add_trace(data = thin(z), x = ~g, y = ~hr, type = "box", boxpoints = FALSE, name = s, legendgroup = s,
+                           marker = list(color = cols[[s]]), line = list(color = cols[[s]], width = 1.4))
+      a <- z %>% group_by(g) %>% summarise(med = median(hr), d = min(day), .groups = "drop") %>% arrange(d)
+      if (nrow(a) >= 3) {
+        p <- p %>% add_lines(x = a$g, y = roll_fun(a$med, min(7, nrow(a)), mean, 2), name = paste(s, "median, rolling"), legendgroup = s,
+                             line = list(color = cols[[s]], width = 3, shape = "spline"))
+        ts <- trend_stats(a$d, a$med)
+        if (!is.na(ts$slope)) p <- p %>% add_lines(x = a$g, y = ts$icpt + ts$slope * as.numeric(a$d), legendgroup = s,
+                                                   name = sprintf("%s trend %+.1f bpm / month", s, ts$slope * 30), line = list(color = cols[[s]], dash = "dash", width = 2))
+      }
+    }
+    p %>% plotly::layout(boxmode = "group") %>% style_plot(th, NULL, "heart rate (bpm)") %>% plotly::layout(xaxis = list(type = "category"), hovermode = "closest")
+  })
+  WKI <- c("#9ca3af", "#fde68a", "#fbbf24", "#f97316", "#ef4444", "#991b1b")
+  tl_cols <- function(light) c(if (light) "#e5e7eb" else "#1c222b", "#586272", "#a7f3d0", "#22c55e", "#f0a35e", "#6cb6ff", "#c792ea", "#2f5fd0", "#4f7cf0", WKI)
+  TLCODE <- c("No data", "Idle", "Light movement", "Walking", "Awake in sleep", "Light sleep", "REM sleep", "Deep sleep", "Asleep (no stages)",
+              "Workout (no heart rate)", "Workout: very light (< 60% HRmax)", "Workout: light (60-70%)", "Workout: moderate (70-80%)", "Workout: hard (80-90%)", "Workout: maximal (90%+)")
+  TLH <- 560
+  build_Z <- function(days) {       # 288 five-minute cells x days, integer activity codes; highest code wins inside a cell
+    tz <- input$tz; nd <- length(days); Z <- matrix(0, 288, nd); m <- M2(); m <- m[m$day %in% days, ]
+    st <- as.numeric(as.POSIXct(as.character(days), tz = tz)); d <- NULL
+    if (nrow(m)) {
+      col <- match(m$day, days); mm <- pmin(pmax(round((m$t - st[col]) / 60), 0), 1439)
+      code <- ifelse(m$cls == "bout", 3, ifelse(m$cls == "other", 2, 1))
+      code <- ifelse(!is.na(m$stage), unname(c(Awake = 4, Light = 5, REM = 6, Deep = 7, Unstaged = 8)[m$stage]), code)
+      d <- data.frame(b = mm %/% 5 + 1, col = col, code = code)
+    }
+    w <- Wm()
+    if (nrow(w)) {
+      bin <- ifelse(is.na(w$pct_avg), 0, 1 + findInterval(w$pct_avg, c(60, 70, 80, 90)))
+      wd <- do.call(rbind, lapply(seq_len(nrow(w)), function(i) {
+        t <- w$start[i] + 60 * (0:max(0, ceiling(w$dur[i]) - 1)); dy <- as.Date(as.POSIXct(t, origin = "1970-01-01", tz = tz), tz = tz)
+        cl <- match(dy, days); ok <- !is.na(cl); if (!any(ok)) return(NULL)
+        data.frame(b = pmin(pmax(round((t[ok] - st[cl[ok]]) / 60), 0), 1439) %/% 5 + 1, col = cl[ok], code = 9 + bin[i]) }))
+      d <- rbind(d, wd)
+    }
+    if (is.null(d) || !nrow(d)) return(Z)
+    d <- d[order(d$code), ]; Z[cbind(d$b, d$col)] <- d$code; Z
   }
-  HTML(s)
-}
-output$home_rings <- renderUI({
-  th <- TH(); d <- Dly(); n <- if (identical(input$ring_win, "Last 30 days")) 30 else 7
-  d <- d[!d$partial & d$day <= home_day(), ]; d <- tail(d, n); req(nrow(d) > 0); cols <- c(th$pal[3], th$pal[2], th$pal[5])
-  fl <- function(r) c(r$steps / input$goal, r$mem / input$act_goal, r$asleep_h / input$need)
-  perfect <- vapply(seq_len(nrow(d)), function(i) { f <- fl(d[i, ]); all(!is.na(f) & f >= 1) }, logical(1))
-  streak <- 0; for (j in rev(seq_along(perfect))) { if (perfect[j]) streak <- streak + 1 else break }
-  cell <- function(i) { r <- d[i, ]
-  div(class = paste("rcell", if (perfect[i]) "perfect", if (r$day == home_day()) "sel"),
-      title = sprintf("%s: %s steps, %s active min, sleep %s%s - click to show this day", format(r$day, "%a %d %b"), fmt(r$steps), fmt(r$mem), hm(r$asleep_h), if (perfect[i]) " - all rings closed!" else ""),
-      onclick = sprintf("Shiny.setInputValue('ring_day','%s',{priority:'event'})", format(r$day)),
-      format(r$day, if (n <= 7) "%a" else "%d"), ring_svg3(fl(r), cols, 74, perfect[i])) }
-  hit <- function(x, g) sum(!is.na(x) & x >= g)
-  leg <- function(col, txt) tags$div(tags$span(class = "rdot", style = paste0("background:", col)), tags$span(txt))
-  div(class = "d-flex flex-wrap gap-4 align-items-center p-2",
-      div(class = "rgrid", lapply(seq_len(nrow(d)), cell)),
-      div(class = "rleg", tags$h6(sprintf("%s - %s", format(min(d$day), "%d %b"), format(max(d$day), "%d %b"))),
-          leg(cols[1], sprintf("steps goal reached on %d of %d days (average %s)", hit(d$steps, input$goal), nrow(d), fmt(mn(d$steps)))),
-          leg(cols[2], sprintf("active-minutes goal on %d of %d days (average %s min)", hit(d$mem, input$act_goal), nrow(d), fmt(mn(d$mem)))),
-          leg(cols[3], sprintf("sleep need met on %d of %d nights (average %s)", hit(d$asleep_h, input$need), nrow(d), hm(mn(d$asleep_h)))),
-          if (any(perfect)) tags$div(class = "mt-2", tags$b(sprintf("\u2605 %d perfect day%s - all three rings closed", sum(perfect), if (sum(perfect) == 1) "" else "s")),
-                                     if (streak >= 2) tags$span(sprintf("  |  current streak: %d%s", streak, if (streak >= 3) " \U0001F525" else ""))) else NULL))
-})
-observeEvent(input$ring_day, { d <- tryCatch(as.Date(input$ring_day), error = function(e) NA); if (!is.na(d)) updateDateInput(session, "home_day", value = d) })
-observeEvent(event_data("plotly_click", source = "tl"), {
-  cl <- event_data("plotly_click", source = "tl"); d <- tryCatch(as.Date(as.character(cl$x[1])), error = function(e) NA)
-  if (!is.na(d)) { updateDateInput(session, "home_day", value = d)
-    showNotification(sprintf("Showing %s: the tiles, heart rate and sleep on the Today tab now follow this day.", format(d, "%A %d %B")), duration = 4, type = "message") }
-})
-output$arcs_day <- renderUI({
-  th <- TH(); r <- HOME()$r; rhr_v <- if (!is.na(r$rhr_w)) r$rhr_w else r$hr_p5
-  go <- function(tab, x) div(style = "cursor:pointer;width:100%;display:flex;justify-content:center", title = paste("open:", tab),
-                             onclick = sprintf("Shiny.setInputValue('goto','%s',{priority:'event'})", tab), x)
-  div(class = "arcs", go("Metrics", arc_svg(r$steps / input$goal, th$pal[3], fmt(r$steps), "Steps")),
-      go("Metrics", arc_svg(r$mem / input$act_goal, th$pal[2], sprintf("%s min", fmt(r$mem)), "Active time")),
-      go("Sleep", arc_svg(r$asleep_h / input$need, th$pal[5], hm(r$asleep_h), "Sleep")),
-      go("Heart", arc_svg((rhr_v - 40) / 60, th$pal[4], fmt(rhr_v), "Resting HR")))
-})
-
+  TLM <- reactive({
+    m <- M2(); m <- m[inr(m$day), ]; req(nrow(m) > 0)
+    n <- switch(input$tl_win %||% "Last 90 days", "Last 31 days" = 31, "Last 90 days" = 90, 1e5)
+    last <- max(m$day); days <- seq(max(min(m$day), last - n + 1), last, by = "day")
+    list(Z = build_Z(days), days = days)
+  })
+  output$tl_ui <- renderUI({
+    T <- TLM(); nd <- length(T$days); cols <- tl_cols(input$theme == "Light"); hrs <- seq(0, 24, 3)
+    labs <- lapply(hrs, function(h) tags$div(style = sprintf("position:absolute;right:6px;top:calc(46px + (%dpx - 72px) * %f - 8px);font-size:.72rem;opacity:.65", TLH, h / 24), sprintf("%02d:00", as.integer(h))))
+    ln <- c("Idle" = 2, "Light movement" = 3, "Walking" = 4, "Light sleep" = 6, "Deep sleep" = 8, "REM" = 7, "Awake in sleep" = 5, "No data" = 1,
+            "Workout < 60% HRmax" = 11, "60-70%" = 12, "70-80%" = 13, "80-90%" = 14, "90%+" = 15, "Workout, no HR" = 10)
+    chips <- lapply(names(ln), function(n) tags$span(class = "tl-chip", tags$i(style = paste0("background:", cols[ln[[n]]])), n))
+    tagList(
+      tags$div(style = sprintf("display:flex;height:%dpx", TLH),
+               tags$div(style = sprintf("position:relative;flex:none;width:52px;height:%dpx", TLH), labs),
+               tags$div(id = "tl_scroll", style = "overflow-x:auto;flex:1;min-width:0;",
+                        tags$div(style = sprintf("min-width:%dpx;", nd * 28), plotlyOutput("p_tl", width = "100%", height = sprintf("%dpx", TLH))))),
+      tags$div(class = "d-flex flex-wrap gap-3 mt-2", chips),
+      tags$script(HTML("setTimeout(function(){var e=document.getElementById('tl_scroll'); if(e){e.scrollLeft=e.scrollWidth;}}, 700);")))
+  })
+  output$p_tl <- renderPlotly({
+    th <- TH(); T <- TLM(); nd <- length(T$days); cols <- tl_cols(input$theme == "Light"); n <- length(cols)
+    cs <- unlist(lapply(seq_len(n), function(i) list(c((i - 1) / n, cols[i]), c(i / n, cols[i]))), recursive = FALSE)
+    hh <- ((0:287) * 5) %/% 60; mi <- ((0:287) * 5) %% 60
+    tx <- matrix(paste0(rep(format(T$days, "%a %d %b"), each = 288), "  ", sprintf("%02d:%02d", rep(hh, nd), rep(mi, nd)), "<br>", TLCODE[T$Z + 1]), 288, nd)
+    d0 <- as.character(T$days); dd <- format(T$days, "%d"); pf <- T$days %in% perfect_days(); tt <- paste0(dd, "<br>", ifelse(pf, "<span style='color:#fbbf24'>\u2605</span>", substr(format(T$days, "%a"), 1, 2)))
+    first <- which(dd == "01"); mk <- unique(c(1, first))
+    shapes <- lapply(first[first > 1], function(i) list(type = "line", xref = "x", x0 = i - 1.5, x1 = i - 1.5, yref = "paper", y0 = 0, y1 = 1, line = list(color = th$fg, width = 1, dash = "dot")))
+    ann <- lapply(mk, function(i) list(x = i - 1.4, y = 0, xref = "x", yref = "paper", xanchor = "left", yanchor = "top", yshift = -4, showarrow = FALSE,
+                                       text = paste0("<b>", format(T$days[i], "%b %Y"), "</b>"), font = list(size = 11, color = th$fg)))
+    # heart-rate overlay: per 5-minute cell, baseline at the left edge of a day column, high at the right edge (legend click hides it)
+    hm <- M2(); hm <- hm[hm$day %in% T$days & !is.na(hm$hr) & hm$hr > 0, ]
+    H <- matrix(NA_real_, 288, nd)
+    if (nrow(hm)) {
+      st <- as.numeric(as.POSIXct(as.character(T$days), tz = input$tz)); cl <- match(hm$day, T$days)
+      b <- pmin(pmax(round((hm$t - st[cl]) / 60), 0), 1439) %/% 5 + 1
+      ag <- tapply(hm$hr, (cl - 1) * 288 + b, mean); H[as.integer(names(ag))] <- as.numeric(ag)
+    }
+    hv <- H[!is.na(H)]; lo <- if (length(hv)) unname(quantile(hv, .02)) else 40; hi <- if (length(hv)) unname(quantile(hv, .995)) else 160
+    if (!is.finite(hi - lo) || hi - lo < 10) hi <- lo + 10
+    hx <- rbind(sweep((pmin(pmax((H - lo) / (hi - lo), 0), 1) - .5) * .84, 2, 0:(nd - 1), "+"), NA)   # NA row breaks the line between days
+    hy <- rep(c((0:287) * 5 / 60 + 2.5 / 60, NA), nd)
+    p <- plot_ly(source = "tl", x = 0:(nd - 1), y = (0:287) * 5 / 60 + 2.5 / 60, z = T$Z, type = "heatmap", zmin = -.5, zmax = n - .5, colorscale = cs, showscale = FALSE,
+                 xgap = 3, ygap = 0, text = tx, hoverinfo = "text", showlegend = FALSE)
+    if (isTRUE(input$tl_hr %||% TRUE))
+      p <- p %>% add_trace(x = as.vector(hx), y = hy, type = "scatter", mode = "lines", connectgaps = FALSE, hoverinfo = "skip", inherit = FALSE,
+                           name = sprintf("Heart rate, %d (left) to %d bpm (right)", round(lo), round(hi)),
+                           line = list(color = "#ff7a00", width = 1.6), showlegend = TRUE)
+    p %>% plotly::layout(paper_bgcolor = "rgba(0,0,0,0)", plot_bgcolor = "rgba(0,0,0,0)", font = list(color = th$fg, size = 11), dragmode = FALSE,
+                         margin = list(l = 0, r = 0, t = 46, b = 26), shapes = shapes, annotations = ann,
+                         legend = list(orientation = "h", x = 1, xanchor = "right", y = 0, yanchor = "top", font = list(size = 11, color = th$fg)),
+                         xaxis = list(type = "linear", range = c(-.5, nd - .5), side = "top", tickmode = "array", tickvals = 0:(nd - 1), ticktext = tt, tickfont = list(size = 10), showgrid = FALSE, zeroline = FALSE, ticks = "", fixedrange = TRUE),
+                         yaxis = list(range = c(24, 0), showticklabels = FALSE, showgrid = FALSE, zeroline = FALSE, fixedrange = TRUE)) %>%
+      plotly::config(displayModeBar = FALSE) %>% plotly::event_register("plotly_click")
+  })
+  output$p_tl_tot <- renderPlotly({       # daily totals behind the timeline (hidden in an accordion by default)
+    th <- TH(); T <- TLM(); Z <- T$Z; cl <- tl_cols(input$theme == "Light"); hrs <- function(lo, hi) 5 * colSums(Z >= lo & Z <= hi) / 60
+    p <- plot_ly(x = as.character(T$days))
+    for (s in list(list("Sleep", 5, 8, cl[6]), list("Awake in sleep", 4, 4, cl[5]), list("Workout", 9, 14, cl[14]),
+                   list("Walking", 3, 3, cl[4]), list("Light movement", 2, 2, cl[3]), list("Idle", 1, 1, cl[2])))
+      p <- p %>% add_bars(y = hrs(s[[2]], s[[3]]), name = s[[1]], marker = list(color = s[[4]]))
+    p %>% plotly::layout(barmode = "stack") %>% style_plot(th, NULL, "hours recorded")
+  })
+  MWK <- reactive({
+    w <- Wm(); shiny::validate(shiny::need(nrow(w) > 0, "No workouts.")); req(input$mon); w <- w[format(w$day, "%Y-%m") == input$mon, ]
+    shiny::validate(shiny::need(nrow(w) > 0, "No workouts this month."))
+    w$lab <- paste0(format(as.POSIXct(w$start, origin = "1970-01-01", tz = input$tz), "%a %d %b %H:%M"), "<br>", w$sport, ", ", round(w$dur), " min"); w
+  })
+  output$p_mon_wk_hr <- renderPlotly({
+    th <- TH(); w <- MWK()
+    d <- rbind(data.frame(sport = w$sport, v = w$avg_hr, k = "Average HR", lab = w$lab), data.frame(sport = w$sport, v = w$p99_hr, k = "Peak HR", lab = w$lab))
+    d <- d[!is.na(d$v), ]; shiny::validate(shiny::need(nrow(d) > 0, "No heart rate for these workouts."))
+    plot_ly(d, x = ~sport, y = ~v, color = ~k, colors = c(`Average HR` = th$pal[1], `Peak HR` = th$pal[4]), type = "box", boxpoints = "all", jitter = .5, pointpos = 0,
+            text = ~lab, hoverinfo = "text+y", marker = list(size = 8, opacity = .85)) %>%
+      plotly::layout(boxmode = "group") %>% style_plot(th, NULL, "bpm") %>% plotly::layout(hovermode = "closest")
+  })
+  output$p_mon_wk_eff <- renderPlotly({
+    th <- TH(); w <- MWK()
+    mk <- function(v, nm, col) plot_ly(x = w$sport, y = v, type = "box", name = nm, boxpoints = "all", jitter = .5, pointpos = 0, text = w$lab, hoverinfo = "text+y",
+                                       fillcolor = "rgba(127,127,127,.10)", line = list(color = col), marker = list(color = col, size = 8))
+    ax <- function(t) list(title = t, gridcolor = th$grid, zeroline = FALSE)
+    plotly::subplot(mk(w$dur, "minutes", th$pal[3]), mk(w$kcal, "kcal", th$pal[2]), mk(w$trimp, "TRIMP", th$pal[5]), nrows = 1, margin = 0.05, titleY = FALSE) %>%
+      plotly::layout(paper_bgcolor = "rgba(0,0,0,0)", plot_bgcolor = "rgba(0,0,0,0)", font = list(color = th$fg), showlegend = FALSE, hovermode = "closest",
+                     margin = list(t = 10, l = 55, r = 15, b = 40), yaxis = ax("minutes"), yaxis2 = ax("kcal"), yaxis3 = ax("TRIMP")) %>%
+      plotly::config(displayModeBar = FALSE)
+  })
+  ring_svg2 <- function(f, cols, size = 230) {
+    rs <- c(88, 68, 48); out <- ""
+    for (i in 1:3) { c0 <- 2 * pi * rs[i]; fr <- if (is.na(f[i])) 0 else min(max(f[i], 0), 1)
+    out <- paste0(out, sprintf('<circle cx="100" cy="100" r="%d" fill="none" stroke="%s" stroke-opacity=".18" stroke-width="15"/>', rs[i], cols[i]),
+                  if (fr > 0) sprintf('<circle cx="100" cy="100" r="%d" fill="none" stroke="%s" stroke-width="15" stroke-linecap="round" stroke-dasharray="%.1f %.1f" transform="rotate(-90 100 100)"/>', rs[i], cols[i], fr * c0, c0) else "") }
+    HTML(sprintf('<svg viewBox="0 0 200 200" width="%d" height="%d">%s</svg>', size, size, out))
+  }
+  arc_svg <- function(frac, col, val, lab) {   # semicircle gauge like the Gadgetbridge app
+    f <- if (is.na(frac)) 0 else min(max(frac, 0), .999); r <- 60; cx <- 80; cy <- 82
+    pt <- function(a) sprintf("%.1f %.1f", cx - r * cos(a), cy - r * sin(a))
+    fg <- if (f > 0.002) sprintf('<path d="M %s A %d %d 0 0 1 %s" fill="none" stroke="%s" stroke-width="14" stroke-linecap="round"/>', pt(0), r, r, pt(pi * f), col) else ""
+    HTML(sprintf('<svg viewBox="0 0 160 112" width="100%%" style="max-width:210px"><path d="M %s A %d %d 0 0 1 %s" fill="none" stroke="%s" stroke-opacity=".18" stroke-width="14" stroke-linecap="round"/>%s<text x="80" y="80" text-anchor="middle" font-size="22" font-weight="700" fill="currentColor">%s</text><text x="80" y="102" text-anchor="middle" font-size="11" fill="currentColor" opacity=".65">%s</text></svg>',
+                 pt(0), r, r, pt(pi), col, fg, val, lab))
+  }
+  output$p_clock <- renderPlotly({            # the circular 24 h widget for the selected day
+    th <- TH(); day <- home_day(); z <- build_Z(day)[, 1]; cl <- tl_cols(input$theme == "Light"); hh <- ((0:287) * 5) %/% 60; mi <- ((0:287) * 5) %% 60
+    plot_ly(type = "barpolar", r = rep(1, 288), theta = (0:287) * 1.25 + .625, width = rep(1.25, 288), marker = list(color = cl[z + 1], line = list(width = 0)),
+            text = sprintf("%02d:%02d  %s", hh, mi, TLCODE[z + 1]), hoverinfo = "text") %>%
+      plotly::layout(paper_bgcolor = "rgba(0,0,0,0)", font = list(color = th$fg), showlegend = FALSE, margin = list(t = 40, b = 20, l = 40, r = 40),
+                     title = list(text = format(day, "%A %d %B"), x = .5, font = list(size = 13)),
+                     polar = list(bgcolor = "rgba(0,0,0,0)", hole = .55, radialaxis = list(visible = FALSE, range = c(0, 1)),
+                                  angularaxis = list(rotation = 90, direction = "clockwise", tickmode = "array", tickvals = seq(0, 315, 45),
+                                                     ticktext = c("0", "3", "6", "9", "12", "15", "18", "21"), gridcolor = th$grid, linecolor = "rgba(0,0,0,0)"))) %>%
+      plotly::config(displayModeBar = FALSE)
+  })
+  output$p_donut <- renderPlotly({            # sleep stages of the selected night as a ring
+    th <- TH(); s <- SL()$ses; shiny::validate(shiny::need(!is.null(s), "No night recorded."))
+    s <- s[s$wake_date == home_day() & s$kind == "Night", ]; shiny::validate(shiny::need(nrow(s) > 0, "No night recorded for this day.")); s <- s[which.max(s$asleep), ]
+    v <- c(Deep = s$deep, Light = s$light, REM = s$rem, `Asleep (no stages)` = s$unst, Awake = s$window - s$asleep); v <- v[v > 0.5]
+    cl <- c(Deep = STAGE_COL[["Deep"]], Light = STAGE_COL[["Light"]], REM = STAGE_COL[["REM"]], `Asleep (no stages)` = STAGE_COL[["Unstaged"]], Awake = STAGE_COL[["Awake"]])
+    plot_ly(labels = names(v), values = as.numeric(v), type = "pie", hole = .68, sort = FALSE, direction = "clockwise", textinfo = "percent",
+            marker = list(colors = unname(cl[names(v)]), line = list(color = th$bg, width = 2)), hovertemplate = "%{label}: %{value:.0f} min<extra></extra>") %>%
+      plotly::layout(paper_bgcolor = "rgba(0,0,0,0)", font = list(color = th$fg), margin = list(t = 10, b = 10), legend = list(orientation = "h", x = .1, y = -.05),
+                     annotations = list(list(text = sprintf("<b>%s</b><br>asleep", hm(s$asleep / 60)), showarrow = FALSE, x = .5, y = .5, xref = "paper", yref = "paper", font = list(size = 22, color = th$fg)))) %>%
+      plotly::config(displayModeBar = FALSE)
+  })
+  output$p_wk_cal <- renderPlotly({           # training calendar: one cell per day, weeks left to right, colour = workout load
+    th <- TH(); w <- Wm(); shiny::validate(shiny::need(nrow(w) > 0, "No workouts in range.")); d <- Dly()
+    days <- seq(min(d$day), max(d$day), by = "day"); a <- tapply(w$trimp, as.character(w$day), sum, na.rm = TRUE)
+    ld <- as.numeric(a[as.character(days)]); ld[is.na(ld)] <- 0; wk <- as.Date(cut(days, "week")); wd <- as.integer(format(days, "%u")); xs <- sort(unique(wk))
+    z <- matrix(NA_real_, 7, length(xs)); z[cbind(wd, match(wk, xs))] <- ld
+    tx <- matrix("", 7, length(xs)); tx[cbind(wd, match(wk, xs))] <- sprintf("%s<br>load %.0f", format(days, "%a %d %b"), ld)
+    plot_ly(x = as.character(xs), y = DAYS, z = z, type = "heatmap", zmin = 0, zmax = max(ld, 1), xgap = 3, ygap = 3, showscale = FALSE, text = tx, hoverinfo = "text",
+            colorscale = list(c(0, "rgba(127,127,127,.15)"), c(.0009, "rgba(127,127,127,.15)"), c(.001, "#fde68a"), c(.5, "#f97316"), c(1, "#991b1b"))) %>%
+      style_plot(th, NULL, NULL) %>% plotly::layout(hovermode = "closest", yaxis = list(type = "category", categoryorder = "array", categoryarray = DAYS, autorange = "reversed"))
+  })
+  gb_agg <- function(day, y, how, f = mean) {
+    if (how == "Day") return(data.frame(x = as.character(day), v = y, stringsAsFactors = FALSE))
+    k <- if (how == "Week") as.character(as.Date(cut(day, "week"))) else format(day, "%Y-%m")
+    a <- tapply(y, k, function(z) if (all(is.na(z))) NA_real_ else f(z, na.rm = TRUE)); data.frame(x = names(a), v = as.numeric(a), stringsAsFactors = FALSE)
+  }
+  gb_plot <- function(y, ytitle, col, type = "bar", colfun = NULL, goal = NULL) {
+    th <- TH(); d <- Dt(); a <- gb_agg(d$day, y, input$gb_agg); a <- a[!is.na(a$v), ]
+    shiny::validate(shiny::need(nrow(a) > 0, "No data for this metric in the selected range."))
+    cl <- if (is.null(colfun)) col else colfun(a$v); p <- plot_ly(x = a$x)
+    p <- if (type == "bar") add_bars(p, y = a$v, marker = list(color = cl)) else
+      add_trace(p, y = a$v, type = "scatter", mode = "lines+markers", line = list(color = col, width = 2.5, shape = "spline"), marker = list(color = col, size = 6))
+    if (!is.null(goal)) p <- p %>% plotly::layout(shapes = list(hline(goal, th$fg)))
+    style_plot(p, th, NULL, ytitle) %>% plotly::layout(xaxis = list(type = "category"))
+  }
+  bmr_est <- function() 10 * input$gb_kg + 6.25 * input$gb_cm - 5 * input$age + (if (input$sex == "m") 5 else -161)
+  output$gb_dist <- renderPlotly(gb_plot(Dt()$steps * input$gb_stride / 1000, "km", TH()$pal[3]))
+  output$gb_active <- renderPlotly(gb_plot(Dt()$mem, "moderate-equivalent minutes", TH()$pal[2], goal = input$act_goal))
+  output$gb_stress <- renderPlotly(gb_plot(Dt()$stress, "stress score", TH()$pal[2],
+                                           colfun = function(v) ifelse(v < 30, "#34d399", ifelse(v < 60, "#60a5fa", ifelse(v < 80, "#fbbf24", "#ef4444")))))
+  output$gb_kcal_tot <- renderPlotly({
+    th <- TH(); d <- Dt(); A <- gb_agg(d$day, d$kcal, input$gb_agg); A <- A[!is.na(A$v), ]; shiny::validate(shiny::need(nrow(A) > 0, "No calorie data in range."))
+    plot_ly(x = A$x) %>% add_bars(y = rep(bmr_est(), nrow(A)), name = "resting (estimated)", marker = list(color = th$pal[1])) %>%
+      add_bars(y = A$v, name = "active (watch)", marker = list(color = th$pal[2])) %>%
+      plotly::layout(barmode = "stack") %>% style_plot(th, NULL, "kcal") %>% plotly::layout(xaxis = list(type = "category"))
+  })
+  output$gb_kcal_act <- renderPlotly({
+    th <- TH(); d <- Dt(); w <- Wm(); wk <- rep(0, nrow(d))
+    if (nrow(w)) { a <- tapply(w$kcal, as.character(w$day), sum, na.rm = TRUE); wk <- as.numeric(a[as.character(d$day)]); wk[is.na(wk)] <- 0 }
+    A <- gb_agg(d$day, d$kcal, input$gb_agg); B <- gb_agg(d$day, wk, input$gb_agg); shiny::validate(shiny::need(any(!is.na(A$v)), "No calorie data in range."))
+    plot_ly(x = A$x) %>% add_bars(y = A$v, name = "active kcal (watch)", marker = list(color = th$pal[2])) %>%
+      add_trace(x = B$x, y = B$v, type = "scatter", mode = "lines+markers", name = "workouts (summaries)", line = list(color = th$pal[4], width = 2), marker = list(color = th$pal[4])) %>%
+      style_plot(th, NULL, "kcal") %>% plotly::layout(xaxis = list(type = "category"))
+  })
+  output$gb_spo <- renderPlotly({
+    th <- TH(); m <- M2(); m <- m[inr(m$day) & !is.na(m$spo), ]; shiny::validate(shiny::need(nrow(m) > 0, "No SpO2 readings in range."))
+    k <- switch(input$gb_agg, Day = as.character(m$day), Week = as.character(as.Date(cut(m$day, "week"))), Month = format(m$day, "%Y-%m"))
+    a <- data.frame(k = k, spo = m$spo) %>% group_by(k) %>% summarise(lo = min(spo), hi = max(spo), avg = mean(spo), .groups = "drop")
+    plot_ly(a) %>% add_segments(x = ~k, xend = ~k, y = ~lo, yend = ~hi, line = list(color = th$pal[1], width = 10), name = "range", hoverinfo = "none") %>%
+      add_markers(x = ~k, y = ~avg, marker = list(color = th$pal[3], size = 8), name = "mean", text = ~sprintf("%.0f %% mean, %.0f-%.0f", avg, lo, hi), hoverinfo = "text") %>%
+      style_plot(th, NULL, "SpO2 (%)") %>% plotly::layout(xaxis = list(type = "category"), hovermode = "closest")
+  })
+  VO2R <- reactive({
+    w <- Wm(); w <- w[w$sport %in% c("Running", "Treadmill") & !is.na(w$speed) & !is.na(w$avg_hr) & w$dur >= 10, ]
+    if (!nrow(w)) return(NULL); w <- w[order(w$start), ]
+    hmx <- hrmax(); h0 <- rhr(); vo2 <- 0.2 * w$speed * 1000 / 60 + 3.5; frac <- (w$avg_hr - h0) / (hmx - h0)
+    w$est <- ifelse(frac >= .6 & frac <= .95, (vo2 - 3.5) / frac + 3.5, NA_real_); w
+  })
+  output$gb_vo2 <- renderPlotly({
+    th <- TH(); d <- Dt(); w <- VO2R(); p <- plot_ly()
+    mo <- d %>% group_by(mon = format(day, "%Y-%m")) %>% summarise(u = mn(vo2), .groups = "drop"); mo <- mo[!is.na(mo$u), ]
+    shiny::validate(shiny::need((!is.null(w) && any(!is.na(w$est))) || nrow(mo) > 0, "Needs heart rate data, or runs with distance and heart rate."))
+    if (nrow(mo)) p <- p %>% add_trace(x = paste0(mo$mon, "-15"), y = mo$u, type = "scatter", mode = "lines+markers", name = "resting-HR proxy (monthly)", line = list(color = th$pal[5], width = 2.5), marker = list(color = th$pal[5]))
+    if (!is.null(w) && any(!is.na(w$est))) {
+      w <- w[!is.na(w$est), ]
+      p <- p %>% add_markers(x = as.character(w$day), y = w$est, name = "run estimate", marker = list(color = th$pal[2], size = 9, opacity = .8),
+                             text = sprintf("%s: %.0f ml/kg/min<br>%.1f km/h, %.0f bpm", format(w$day, "%d %b"), w$est, w$speed, w$avg_hr), hoverinfo = "text")
+      if (nrow(w) >= 3) p <- p %>% add_lines(x = as.character(w$day), y = roll_fun(w$est, 3, mean, 1), name = "3-run mean", line = list(color = th$pal[2], width = 2.5))
+      ts <- trend_stats(w$day, w$est)
+      if (!is.na(ts$slope)) p <- p %>% add_lines(x = as.character(w$day), y = ts$icpt + ts$slope * as.numeric(w$day), name = sprintf("trend %+.1f / month", ts$slope * 30), line = list(color = th$pal[4], dash = "dash"))
+    }
+    style_plot(p, th, NULL, "ml/kg/min (estimate)") %>% plotly::layout(hovermode = "closest")
+  })
+  output$gb_tiles <- renderUI({
+    th <- TH(); d <- Dt(); p <- th$pal; l14 <- function(x) tail(x, 14); dk <- d$steps * input$gb_stride / 1000
+    spo <- M2(); spo <- spo[inr(spo$day) & !is.na(spo$spo), ]
+    v <- tryCatch(VO2R(), error = function(e) NULL); vlast <- if (is.null(v) || !any(!is.na(v$est))) NA_real_ else tail(v$est[!is.na(v$est)], 1)
+    div(class = "tiles",
+        tile("Activity", "Distance walked", fmt(mn(dk), 1), "km / day", "rough: steps x stride", p[3], l14(dk)),
+        tile("Activity", "Active time", fmt(mn(d$mem)), "min / day", sprintf("goal %d min", input$act_goal), p[2], l14(d$mem)),
+        tile("Activity", "Stress", fmt(mn(d$stress)), "", "mean score", p[6], l14(d$stress)),
+        tile("Activity", "SpO2", if (nrow(spo)) fmt(mean(spo$spo)) else "-", "%", if (nrow(spo)) sprintf("lowest %s %%", fmt(min(spo$spo))) else "no readings", p[1], NULL),
+        tile("Activity", "Energy, estimated", fmt(bmr_est() + mn(d$kcal)), "kcal / day", sprintf("resting %s + active %s", fmt(bmr_est()), fmt(mn(d$kcal))), p[4], l14(d$kcal)),
+        tile("Activity", "VO2max, own estimate", fmt(vlast, 1), "ml/kg/min", "from your runs, not the watch", p[5], NULL))
+  })
+  perfect_days <- reactive({
+    d <- Dly(); ok <- !d$partial & !is.na(d$steps) & !is.na(d$mem) & !is.na(d$asleep_h) & d$steps >= input$goal & d$mem >= input$act_goal & d$asleep_h >= input$need
+    d$day[ok]
+  })
+  star_pts <- function(cx = 100, cy = 100, ro = 26, ri = 11) {
+    a <- seq(-pi / 2, by = pi / 5, length.out = 10); r <- rep(c(ro, ri), 5); paste(sprintf("%.1f,%.1f", cx + r * cos(a), cy + r * sin(a)), collapse = " ")
+  }
+  ring_svg3 <- function(f, cols, size = 74, perfect = FALSE) {
+    s <- as.character(ring_svg2(f, cols, size))
+    if (perfect) {
+      extra <- sprintf('<polygon class="star" points="%s" fill="#fbbf24" stroke="#f59e0b" stroke-width="2" stroke-linejoin="round"/><circle class="tw" cx="76" cy="76" r="3" fill="#fde68a"/><circle class="tw tw2" cx="126" cy="80" r="2.5" fill="#fde68a"/><circle class="tw tw3" cx="118" cy="128" r="3" fill="#fde68a"/>', star_pts())
+      s <- sub("</svg>", paste0(extra, "</svg>"), s, fixed = TRUE)
+    }
+    HTML(s)
+  }
+  output$home_rings <- renderUI({
+    th <- TH(); d <- Dly(); n <- if (identical(input$ring_win, "Last 30 days")) 30 else 7
+    d <- d[!d$partial & d$day <= home_day(), ]; d <- tail(d, n); req(nrow(d) > 0); cols <- c(th$pal[3], th$pal[2], th$pal[5])
+    fl <- function(r) c(r$steps / input$goal, r$mem / input$act_goal, r$asleep_h / input$need)
+    perfect <- vapply(seq_len(nrow(d)), function(i) { f <- fl(d[i, ]); all(!is.na(f) & f >= 1) }, logical(1))
+    streak <- 0; for (j in rev(seq_along(perfect))) { if (perfect[j]) streak <- streak + 1 else break }
+    cell <- function(i) { r <- d[i, ]
+    div(class = paste("rcell", if (perfect[i]) "perfect", if (r$day == home_day()) "sel"),
+        title = sprintf("%s: %s steps, %s active min, sleep %s%s - click to show this day", format(r$day, "%a %d %b"), fmt(r$steps), fmt(r$mem), hm(r$asleep_h), if (perfect[i]) " - all rings closed!" else ""),
+        onclick = sprintf("Shiny.setInputValue('ring_day','%s',{priority:'event'})", format(r$day)),
+        format(r$day, if (n <= 7) "%a" else "%d"), ring_svg3(fl(r), cols, 74, perfect[i])) }
+    hit <- function(x, g) sum(!is.na(x) & x >= g)
+    leg <- function(col, txt) tags$div(tags$span(class = "rdot", style = paste0("background:", col)), tags$span(txt))
+    div(class = "d-flex flex-wrap gap-4 align-items-center p-2",
+        div(class = "rgrid", lapply(seq_len(nrow(d)), cell)),
+        div(class = "rleg", tags$h6(sprintf("%s - %s", format(min(d$day), "%d %b"), format(max(d$day), "%d %b"))),
+            leg(cols[1], sprintf("steps goal reached on %d of %d days (average %s)", hit(d$steps, input$goal), nrow(d), fmt(mn(d$steps)))),
+            leg(cols[2], sprintf("active-minutes goal on %d of %d days (average %s min)", hit(d$mem, input$act_goal), nrow(d), fmt(mn(d$mem)))),
+            leg(cols[3], sprintf("sleep need met on %d of %d nights (average %s)", hit(d$asleep_h, input$need), nrow(d), hm(mn(d$asleep_h)))),
+            if (any(perfect)) tags$div(class = "mt-2", tags$b(sprintf("\u2605 %d perfect day%s - all three rings closed", sum(perfect), if (sum(perfect) == 1) "" else "s")),
+                                       if (streak >= 2) tags$span(sprintf("  |  current streak: %d%s", streak, if (streak >= 3) " \U0001F525" else ""))) else NULL))
+  })
+  observeEvent(input$ring_day, { d <- tryCatch(as.Date(input$ring_day), error = function(e) NA); if (!is.na(d)) updateDateInput(session, "home_day", value = d) })
+  observeEvent(event_data("plotly_click", source = "tl"), {
+    cl <- event_data("plotly_click", source = "tl"); dys <- TLM()$days; ix <- suppressWarnings(round(as.numeric(cl$x[1]))) + 1
+    d <- if (is.finite(ix) && ix >= 1 && ix <= length(dys)) dys[ix] else as.Date(NA)
+    if (!is.na(d)) { updateDateInput(session, "home_day", value = d)
+      showNotification(sprintf("Showing %s: the tiles, heart rate and sleep on the Today tab now follow this day.", format(d, "%A %d %B")), duration = 4, type = "message") }
+  })
+  output$arcs_day <- renderUI({
+    th <- TH(); r <- HOME()$r; rhr_v <- if (!is.na(r$rhr_w)) r$rhr_w else r$hr_p5
+    go <- function(tab, x) div(style = "cursor:pointer;width:100%;display:flex;justify-content:center", title = paste("open:", tab),
+                               onclick = sprintf("Shiny.setInputValue('goto','%s',{priority:'event'})", tab), x)
+    div(class = "arcs", go("Activity", arc_svg(r$steps / input$goal, th$pal[3], fmt(r$steps), "Steps")),
+        go("Activity", arc_svg(r$mem / input$act_goal, th$pal[2], sprintf("%s min", fmt(r$mem)), "Active time")),
+        go("Sleep", arc_svg(r$asleep_h / input$need, th$pal[5], hm(r$asleep_h), "Sleep")),
+        go("Heart", arc_svg((rhr_v - 40) / 60, th$pal[4], fmt(rhr_v), "Resting HR")))
+  })
+  
   # ================= DASHBOARD ======================================================
   AHD <- reactive({
     m <- M2(); m <- m[m$hour >= input$wake0 & m$hour < input$wake1, ]
@@ -2306,6 +2475,11 @@ output$arcs_day <- renderUI({
     if (nrow(u)) { hu <- as.integer(format(as.POSIXct(u$ts, origin = "1970-01-01", tz = input$tz), "%H")); mu <- (u$ots - u$ts) / 60
     z <- rbind(z, data.frame(`Raw code` = "source 10 (begin/end only)", Segments = fmt(nrow(u)), Minutes = fmt(sum(mu)), `Median segment (min)` = fmt(median(mu), 1),
                              `% at 22-08 h` = fmt(100 * mean(hu >= 22 | hu < 8)), Mapped = "Sleep, no stages", check.names = FALSE, stringsAsFactors = FALSE)) }
+    sg <- raw()$sstage
+    if (!is.null(sg) && nrow(sg)) { mm <- c(`1` = "Light", `2` = "REM", `3` = "Deep", `4` = "Awake"); hs <- as.integer(format(as.POSIXct(sg$ts, origin = "1970-01-01", tz = input$tz), "%H"))
+    z <- rbind(z, do.call(rbind, lapply(sort(unique(sg$stage)), function(k) { w <- sg$stage == k
+    data.frame(`Raw code` = paste0("sleep-stage table: ", k), Segments = fmt(sum(w)), Minutes = fmt(sum(w)), `Median segment (min)` = "1",
+               `% at 22-08 h` = fmt(100 * mean(hs[w] >= 22 | hs[w] < 8)), Mapped = unname(mm[as.character(k)]), check.names = FALSE, stringsAsFactors = FALSE) }))) }
     z
   }, striped = TRUE, spacing = "xs", width = "100%")
   output$tbl_src <- renderTable({
@@ -2355,6 +2529,7 @@ output$arcs_day <- renderUI({
                                         tags$li("Real steps: a data-derived rule, not a trained model. Minutes with steps below walking cadence (not part of a sustained bout) are flagged as artefacts when heart rate shows no response, meaning HR at or below your median on awake zero-step minutes plus a margin. 'Real steps' sets those minutes to zero; gauges, trends, hourly activity and sedentary time all follow the Steps setting in the sidebar."),
                                         tags$li("Dashboard comparison bands: NHANES 2005-06 step distribution (Tudor-Locke et al.), Quer et al. 2020 resting HR, WHO 2020, AASM/SRS and NSF sleep consensus, Ohayon 2004. HRV and deep-sleep bands are approximate; see the reference table above."),
                                         tags$li("Scores: Readiness = weighted robust z-scores (resting HR and HRV against your previous 28-60 days, sleep against your stated need, efficiency against 85 %, acute:chronic load), mapped with the normal CDF so 50 means your normal. Activity (PAI-style) = 7-day mean of moderate + 2 x vigorous minutes (40-59 % and 60 % or more of heart-rate reserve, ACSM) x 7 / 150 x 100. It is not the official PAI algorithm. Strain = 7-day EWMA TRIMP against your own 90th percentile. Warning signs follow overreaching monitoring signs (Meeusen 2013, Halson 2014)."),
+                                        tags$li("Energy reserve: a transparent estimate in the spirit of Garmin's Body Battery, replayed over the 10 days up to the picked day starting at 60. Per minute: asleep +0.125 x stage weight (deep 1.3, REM 1.0, light 0.9, awake in bed 0.25); awake -(0.012 + 0.7 x intensity^2 + 0.0008 x stress above 30), where intensity = (heart rate - resting) / (max - resting); the level is capped at 0-100 and minutes without data change nothing. Constants are at the top of the Today block (EN_*) if you want to tune it. Vitals in range: your own 10th-90th percentile over the 30 days before, shown once 7 values exist."),
                                         tags$li("Correlations: Pearson r with Fisher-z 95% interval and R2 from the linear fit (the grey band is the confidence interval of the fitted mean), or Spearman rho with a Bonett-Wright interval; lag shifts Y by whole periods; the all-pairs scan applies Benjamini-Hochberg correction. Daily values are autocorrelated, so p-values are optimistic; trust effect sizes and intervals more than p."),
                                         tags$li("Recovery overview: robust z-scores (median and MAD of the previous 28-60 days), sign-adjusted so green always means more favourable than your own baseline."))))
   insights_server(input, output, session, env = environment())

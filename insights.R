@@ -1,7 +1,7 @@
 # =============================================================================
 #  insights.R  -  Insight engine for Gadgetbridge Lab
-#  Adds the menu "Insights" with three tabs:
-#    Overview        domain cards, what changed, plan for next week, usual-range bands,
+#  Adds three flat tabs:
+#    Insights        domain cards, what changed, plan for next week, usual-range bands,
 #                    this month vs last month, patterns, fitness, explore, activity mix
 #    Weekly report   one report per calendar week (Mon-Sun) vs the week before
 #    Monthly report  one report per calendar month vs the month before
@@ -336,12 +336,12 @@ ins_doc <- function(title, body) paste0("<!DOCTYPE html><html><head><meta charse
 fmtv <- function(x, d) { d <- rep_len(d, length(x)); vapply(seq_along(x), function(i) fmt(x[i], d[i]), "") }
 
 INS_CSS <- paste0(
-  ".ins-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}@media(max-width:820px){.ins-grid{grid-template-columns:1fr}}",
+  ".ins-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}@media(max-width:820px){.ins-grid{grid-template-columns:1fr}}.ins-grid>.ins-card:last-child:nth-child(odd){grid-column:1/-1}",
   ".ins-card{padding:6px 2px}.ins-card svg{display:block}",
   ".ins-t{font-weight:600;margin-bottom:2px}.ins-s{font-size:.85rem;opacity:.8;margin-top:2px}")
 
 ins_svg_open <- function(w, h)
-  sprintf("<svg viewBox='0 0 %d %d' style='width:100%%;height:auto;max-width:%dpx' xmlns='http://www.w3.org/2000/svg' font-family='Inter,system-ui,Arial,sans-serif' font-size='11' fill='currentColor'>", w, h, w)
+  sprintf("<svg viewBox='0 0 %d %d' style='width:100%%;height:auto' xmlns='http://www.w3.org/2000/svg' font-family='Inter,system-ui,Arial,sans-serif' font-size='11' fill='currentColor'>", w, h)
 
 # ---------------------------------------------------------------- baseline bands ----
 # usual range for each day = median +/- k robust SD of the previous 30 days (needs >= 10 values)
@@ -461,68 +461,286 @@ ins_cum_html <- function(D, start, last, unit = "month", ids = names(INS_CUM), W
   out
 }
 
+# ---------------------------------------------------------------- more report visuals: day by day, sleep schedule, workout log, calendar, training load ----
+.imn <- function(x) mean(x, na.rm = TRUE)
+.imd <- function(x) stats::median(x, na.rm = TRUE)
+INS_DAYV <- list(steps = list(t = "Steps per day", dig = 0, unit = ""), mem = list(t = "Active minutes per day", dig = 0, unit = " min"),
+                 asleep_h = list(t = "Sleep per night", dig = 1, unit = " h"))
+ins_axis_y <- function(ym, W_, H, ml, mr, mt, mb) {
+  tk <- pretty(c(0, ym), 4); tk <- tk[tk <= ym]; dg <- if (all(abs(tk - round(tk)) < 1e-9)) 0 else 1
+  Y <- mt + (ym - tk) / ym * (H - mt - mb)
+  paste0(sprintf("<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='currentColor' opacity='.12'/><text x='%d' y='%.1f' text-anchor='end' opacity='.7'>%s</text>",
+                 ml, W_ - mr, Y, Y, ml - 5, Y + 4, fmtv(tk, dg)), collapse = "")
+}
+ins_card <- function(title, svg, txt) sprintf("<div class='ins-card'><div class='ins-t'>%s</div>%s<div class='ins-s'>%s</div></div>", title, svg, txt)
+
+# one bar per day of the period, grey ticks = the same day of the previous week / month
+ins_daily_html <- function(D, c0, c1, e, monthly, ids = names(INS_DAYV)) {
+  nd <- as.numeric(c1 - c0) + 1; days <- c0 + 0:(nd - 1); per <- if (monthly) "month" else "week"
+  if (monthly) { p0 <- seq(c0, by = "-1 month", length.out = 2)[2]; pd <- p0 + 0:(nd - 1); pd[(0:(nd - 1)) >= as.numeric(c0 - p0)] <- as.Date(NA) } else pd <- days - 7
+  out <- character()
+  for (id in ids) {
+    x <- D[[id]]; if (is.null(x)) next
+    v <- x[match(days, D$day)]; v[days > e] <- NA; pv <- x[match(pd, D$day)]
+    if (sum(!is.na(v)) < 2) next
+    m <- INS_DAYV[[id]]; W_ <- 640; H <- 190; ml <- 46; mr <- 10; mt <- 14; mb <- 24
+    ym <- max(c(v, pv), na.rm = TRUE) * 1.12; if (!is.finite(ym) || ym <= 0) next
+    bw <- (W_ - ml - mr) / nd; X <- function(i) ml + (i - 1) * bw; Y <- function(y) mt + (ym - y) / ym * (H - mt - mb)
+    o <- paste0(ins_svg_open(W_, H), ins_axis_y(ym, W_, H, ml, mr, mt, mb))
+    ok <- !is.na(v); i <- which(ok); best <- which.max(v); low <- which.min(v)
+    o <- paste0(o, paste0(sprintf("<rect x='%.1f' y='%.1f' width='%.1f' height='%.1f' rx='2' fill='%s' opacity='.92'><title>%s: %s%s</title></rect>",
+                                  X(i) + bw * .15, Y(v[i]), bw * .7, pmax(Y(0) - Y(v[i]), 0), ifelse(i == best, "#f97316", "#fdba74"),
+                                  format(days[i], "%a %d %b"), fmtv(v[i], m$dig), m$unit), collapse = ""))
+    j <- which(!is.na(pv))
+    if (length(j)) o <- paste0(o, paste0(sprintf("<line x1='%.1f' x2='%.1f' y1='%.1f' y2='%.1f' stroke='#9ca3af' stroke-width='2.2'/>", X(j) + bw * .05, X(j) + bw * .95, Y(pv[j]), Y(pv[j])), collapse = ""))
+    mu <- .imn(v)
+    o <- paste0(o, sprintf("<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='currentColor' stroke-dasharray='5 4' opacity='.55'/><text x='%d' y='%.1f' text-anchor='end' opacity='.75'>average %s</text>",
+                           ml, W_ - mr, Y(mu), Y(mu), W_ - mr, Y(mu) - 4, fmt(mu, m$dig)))
+    xt <- if (monthly) unique(c(1, seq(5, nd, by = 5), nd)) else 1:nd
+    xl <- if (monthly) as.character(xt) else format(days, "%a")
+    o <- paste0(o, paste0(sprintf("<text x='%.1f' y='%d' text-anchor='middle' opacity='.7'>%s</text>", X(xt) + bw / 2, H - 6, xl), collapse = ""), "</svg>")
+    pm <- .imn(pv[ok])
+    txt <- sprintf("Average <b>%s%s</b> over %d days with data%s. Best: %s (%s). Lowest: %s (%s). Grey ticks = the same day of the %s before.",
+                   fmt(mu, m$dig), m$unit, sum(ok), if (!is.na(pm)) sprintf(", %s vs the %s before", ins_pct(mu, pm), per) else "",
+                   format(days[best], "%a %d %b"), fmt(v[best], m$dig), format(days[low], "%a %d %b"), fmt(v[low], m$dig), per)
+    out <- c(out, ins_card(m$t, o, txt))
+  }
+  out
+}
+
+# one row per night: bar from falling asleep for the hours asleep (approximate wake-up)
+ins_sched_html <- function(N, c0, e) {
+  if (is.null(N) || !nrow(N)) return(character())
+  z <- N[N$wake >= c0 & N$wake <= e & !is.na(N$onset_min) & !is.na(N$asleep_h), ]; if (nrow(z) < 2) return(character())
+  z <- z[order(z$wake), ]; nn <- nrow(z); rh <- if (nn > 12) 13 else 22; W_ <- 640; H <- 12 + nn * rh + 24; ml <- 74; mr <- 14; mt <- 8
+  span <- 18 * 60; X <- function(m) ml + m / span * (W_ - ml - mr); o <- ins_svg_open(W_, H); tk <- seq(0, span, by = 180)
+  o <- paste0(o, paste0(sprintf("<line x1='%.1f' x2='%.1f' y1='%d' y2='%d' stroke='currentColor' opacity='.12'/><text x='%.1f' y='%d' text-anchor='middle' opacity='.7'>%s</text>",
+                                X(tk), X(tk), mt, H - 20, X(tk), H - 6, ins_clock(tk)), collapse = ""))
+  yy <- mt + (seq_len(nn) - 1) * rh; st <- pmin(z$onset_min, span - 20); en <- pmin(st + z$asleep_h * 60, span)
+  col <- ifelse(!is.na(z$eff) & z$eff < 80, "#f0a35e", "#6cb6ff")
+  o <- paste0(o, paste0(sprintf("<text x='%d' y='%.1f' text-anchor='end' opacity='.75'>%s</text><rect x='%.1f' y='%.1f' width='%.1f' height='%.1f' rx='3' fill='%s'><title>%s: asleep %s h from about %s, efficiency %s%%</title></rect>",
+                                ml - 6, yy + rh * .65, format(z$wake, "%a %d"), X(st), yy + 2, pmax(X(en) - X(st), 2), rh - 5, col,
+                                format(z$wake, "%a %d %b"), fmtv(z$asleep_h, 1), ins_clock(st), fmtv(z$eff, 0)), collapse = ""))
+  mo <- .imd(st); o <- paste0(o, sprintf("<line x1='%.1f' x2='%.1f' y1='%d' y2='%d' stroke='currentColor' stroke-dasharray='4 4' opacity='.5'/></svg>", X(mo), X(mo), mt, H - 20))
+  txt <- sprintf("Typical sleep onset <b>%s</b>, typical wake-up about <b>%s</b>; onset varied by %s min between nights (SD). Orange bars = sleep efficiency below 80%%; the dashed line is your median onset.",
+                 ins_clock(.imd(z$onset_min)), ins_clock(.imd(z$onset_min + z$asleep_h * 60)), fmt(stats::sd(z$onset_min, na.rm = TRUE)))
+  ins_card("Sleep schedule: when you fell asleep and for how long", o, txt)
+}
+
+# one lane per sport, one circle per session (size = duration)
+ins_wlog_html <- function(W, c0, c1, e) {
+  if (is.null(W) || !nrow(W)) return(character())
+  z <- W[W$day >= c0 & W$day <= e, ]; if (!nrow(z)) return(character())
+  sp <- names(sort(tapply(z$dur, as.character(z$sport), sum, na.rm = TRUE), decreasing = TRUE)); sp <- head(sp, 7)
+  z <- z[as.character(z$sport) %in% sp, ]; nd <- as.numeric(c1 - c0) + 1
+  W_ <- 640; ml <- 96; mr <- 14; mt <- 10; rh <- 34; H <- mt + length(sp) * rh + 26
+  X <- function(d) ml + (as.numeric(d - c0) + .5) / nd * (W_ - ml - mr)
+  pal <- c("#f97316", "#22c55e", "#6cb6ff", "#c792ea", "#fbbf24", "#ef4444", "#2dd4bf")
+  o <- ins_svg_open(W_, H)
+  xt <- if (nd <= 7) 0:(nd - 1) else unique(c(0, seq(4, nd - 1, by = 5), nd - 1))
+  o <- paste0(o, paste0(sprintf("<line x1='%.1f' x2='%.1f' y1='%d' y2='%d' stroke='currentColor' opacity='.1'/><text x='%.1f' y='%d' text-anchor='middle' opacity='.7'>%s</text>",
+                                X(c0 + xt), X(c0 + xt), mt, H - 20, X(c0 + xt), H - 6, if (nd <= 7) format(c0 + xt, "%a") else format(c0 + xt, "%d")), collapse = ""))
+  o <- paste0(o, paste0(sprintf("<text x='%d' y='%.1f' text-anchor='end' opacity='.8'>%s</text>", ml - 8, mt + (seq_along(sp) - .5) * rh + 4, sp), collapse = ""))
+  k <- match(as.character(z$sport), sp); r <- pmin(14, pmax(4, 2.2 * sqrt(pmax(z$dur, 1))))
+  o <- paste0(o, paste0(sprintf("<circle cx='%.1f' cy='%.1f' r='%.1f' fill='%s' fill-opacity='.8'><title>%s, %s: %s min, avg HR %s, load %s</title></circle>",
+                                X(z$day), mt + (k - .5) * rh, r, pal[k], as.character(z$sport), format(z$day, "%a %d %b"), fmtv(z$dur, 0), fmtv(z$avg_hr, 0), fmtv(z$trimp, 0)), collapse = ""), "</svg>")
+  hard <- if (any(!is.na(z$trimp))) which.max(z$trimp) else integer(0)
+  txt <- sprintf("%d sessions, <b>%s min</b> in total; most time went to %s.%s Circle size = duration.", nrow(z), fmt(sum(z$dur, na.rm = TRUE)), sp[1],
+                 if (length(hard)) sprintf(" Hardest session: %s on %s (load %s).", as.character(z$sport[hard]), format(z$day[hard], "%a %d %b"), fmt(z$trimp[hard])) else "")
+  ins_card("Workout log", o, txt)
+}
+
+# month calendar coloured by steps
+ins_cal_html <- function(D, c0, c1, e) {
+  x <- D$steps; if (is.null(x)) return(character())
+  days <- c0 + 0:(as.numeric(c1 - c0)); v <- x[match(days, D$day)]; v[days > e] <- NA
+  if (sum(!is.na(v)) < 5) return(character())
+  wd <- as.integer(format(days, "%u")) - 1L; wk <- (as.numeric(days - c0) + wd[1]) %/% 7; nw <- max(wk) + 1
+  W_ <- 640; ml <- 10; cw <- (W_ - 2 * ml) / 7; ch <- 40; mt <- 22; H <- mt + nw * ch + 8
+  mx <- max(v, na.rm = TRUE); op <- ifelse(is.na(v), .05, .15 + .85 * v / mx)
+  xs <- ml + wd * cw; ys <- mt + wk * ch; o <- ins_svg_open(W_, H)
+  o <- paste0(o, paste0(sprintf("<text x='%.1f' y='14' text-anchor='middle' opacity='.7'>%s</text>", ml + (0:6 + .5) * cw, c("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")), collapse = ""))
+  o <- paste0(o, paste0(sprintf("<rect x='%.1f' y='%.1f' width='%.1f' height='%d' rx='5' fill='#f97316' fill-opacity='%.2f'><title>%s: %s steps</title></rect>",
+                                xs + 2, ys + 2, cw - 4, ch - 4, op, format(days, "%a %d %b"), ifelse(is.na(v), "no data", fmtv(v, 0))), collapse = ""))
+  o <- paste0(o, paste0(sprintf("<text x='%.1f' y='%.1f' opacity='.8' font-size='10'>%s</text><text x='%.1f' y='%.1f' text-anchor='middle' font-weight='600'>%s</text>",
+                                xs + 8, ys + 15, format(days, "%d"), xs + cw / 2, ys + 31, ifelse(is.na(v), "", sprintf("%.1fk", v / 1000))), collapse = ""), "</svg>")
+  b <- which.max(v)
+  ins_card("Steps calendar", o, sprintf("Darker = more steps. Best day: %s (%s steps); %d days at or above 8,000.", format(days[b], "%a %d %b"), fmt(v[b]), sum(v >= 8000, na.rm = TRUE)))
+}
+
+# fitness (28-day) and fatigue (7-day) training load over the last 12 weeks, this period shaded
+ins_load_html <- function(L, c0, e) {
+  if (is.null(L) || nrow(L) < 14) return(character())
+  z <- L[L$day <= e & L$day >= e - 83, ]; n <- nrow(z); if (n < 14) return(character())
+  W_ <- 640; H <- 200; ml <- 46; mr <- 12; mt <- 12; mb <- 24; ym <- max(c(z$ctl, z$atl), na.rm = TRUE) * 1.12; if (!is.finite(ym) || ym <= 0) return(character())
+  X <- function(i) ml + (i - 1) / (n - 1) * (W_ - ml - mr); Y <- function(y) mt + (ym - y) / ym * (H - mt - mb)
+  o <- paste0(ins_svg_open(W_, H), ins_axis_y(ym, W_, H, ml, mr, mt, mb)); inp <- which(z$day >= c0)
+  if (length(inp)) o <- paste0(o, sprintf("<rect x='%.1f' y='%d' width='%.1f' height='%d' fill='#f97316' opacity='.10'/>", X(min(inp)), mt, X(max(inp)) - X(min(inp)) + 1, H - mt - mb))
+  pl <- function(y, col, w) sprintf("<polyline points='%s' fill='none' stroke='%s' stroke-width='%s' stroke-linejoin='round'/>", paste(sprintf("%.1f,%.1f", X(seq_len(n)), Y(y)), collapse = " "), col, w)
+  mk <- which(format(z$day, "%d") == "01" | seq_len(n) == 1)
+  o <- paste0(o, pl(z$ctl, "#6cb6ff", 2.8), pl(z$atl, "#f97316", 2.2),
+              paste0(sprintf("<text x='%.1f' y='%d' text-anchor='middle' opacity='.7'>%s</text>", X(mk), H - 6, format(z$day[mk], "%b")), collapse = ""), "</svg>")
+  txt <- sprintf("<span style='color:#6cb6ff'>Fitness</span> (28-day load) <b>%s</b>, %s vs 4 weeks earlier; <span style='color:#f97316'>fatigue</span> (7-day load) %s; form (fitness minus fatigue) <b>%s</b>. Shaded = this period.",
+                 fmt(z$ctl[n]), ins_pct(z$ctl[n], z$ctl[max(1, n - 28)]), fmt(z$atl[n]), fmt(z$ctl[n] - z$atl[n]))
+  ins_card("Training load, last 12 weeks", o, txt)
+}
+
+# ---------------------------------------------------------------- readiness, vitals, energy reserve and hourly heart rate cards for the reports ----
+ins_ready_html <- function(S, c0, c1, e) {
+  if (is.null(S) || !nrow(S) || is.null(S$readiness)) return(character())
+  nd <- as.numeric(c1 - c0) + 1; days <- c0 + 0:(nd - 1); v <- S$readiness[match(days, S$day)]; v[days > e] <- NA
+  if (sum(!is.na(v)) < 2) return(character())
+  W_ <- 640; H <- 190; ml <- 40; mr <- 12; mt <- 12; mb <- 24
+  X <- function(i) ml + (i - .5) / nd * (W_ - ml - mr); Y <- function(y) mt + (100 - y) / 100 * (H - mt - mb)
+  bnd <- function(a, b, col) sprintf("<rect x='%d' y='%.1f' width='%d' height='%.1f' fill='%s' opacity='.10'/>", ml, Y(b), W_ - ml - mr, Y(a) - Y(b), col)
+  o <- paste0(ins_svg_open(W_, H), bnd(70, 100, "#22c55e"), bnd(40, 70, "#f59e0b"), bnd(0, 40, "#ef4444"),
+              paste0(sprintf("<text x='%d' y='%.1f' text-anchor='end' opacity='.7'>%d</text>", ml - 5, Y(c(0, 40, 70, 100)) + 4, c(0, 40, 70, 100)), collapse = ""))
+  i <- which(!is.na(v)); col <- ifelse(v[i] < 40, "#ef4444", ifelse(v[i] < 70, "#f59e0b", "#22c55e"))
+  o <- paste0(o, sprintf("<polyline points='%s' fill='none' stroke='currentColor' stroke-width='1.5' opacity='.45'/>", paste(sprintf("%.1f,%.1f", X(i), Y(v[i])), collapse = " ")),
+              paste0(sprintf("<circle cx='%.1f' cy='%.1f' r='6' fill='%s'><title>%s: %s</title></circle>", X(i), Y(v[i]), col, format(days[i], "%a %d %b"), fmtv(v[i], 0)), collapse = ""))
+  xt <- if (nd <= 7) 1:nd else unique(c(1, seq(5, nd, by = 5), nd)); xl <- if (nd <= 7) format(days, "%a") else format(days[xt], "%d")
+  o <- paste0(o, paste0(sprintf("<text x='%.1f' y='%d' text-anchor='middle' opacity='.7'>%s</text>", X(xt), H - 6, xl), collapse = ""), "</svg>")
+  b <- which.max(v); lo <- which.min(v)
+  ins_card("Readiness day by day", o, sprintf("Average <b>%s</b>; best %s (%s), lowest %s (%s); %d days at 70 or above, %d below 40. Readiness compares resting heart rate, HRV and sleep with your own normal.",
+                                              fmt(.imn(v)), format(days[b], "%a %d %b"), fmt(v[b]), format(days[lo], "%a %d %b"), fmt(v[lo]), sum(v >= 70, na.rm = TRUE), sum(v < 40, na.rm = TRUE)))
+}
+ins_vitals_html <- function(V, c0, e) {
+  if (is.null(V) || !length(V)) return(character())
+  rows <- lapply(V, function(s) {
+    x <- s$v[s$day >= c0 & s$day <= e & !is.na(s$v)]; hs <- s$v[s$day >= c0 - 30 & s$day < c0 & !is.na(s$v)]
+    r <- list(lab = s$lab, unit = s$unit, dg = s$dg, n = length(x), val = if (length(x)) mean(x) else NA_real_, lo = NA_real_, hi = NA_real_, med = NA_real_, out = NA_integer_)
+    if (length(hs) >= 7) { r$lo <- unname(quantile(hs, .1)); r$hi <- unname(quantile(hs, .9)); r$med <- median(hs); r$out <- sum(x < r$lo | x > r$hi) }
+    r })
+  if (all(vapply(rows, function(r) r$n == 0, logical(1)))) return(character())
+  pill <- function(r) {
+    has <- r$n > 0; rng <- !is.na(r$lo); outv <- has && rng && (r$val < r$lo || r$val > r$hi)
+    col <- if (!has || !rng) "#9ca3af" else if (outv) "#f59e0b" else "#22c55e"
+    band <- ""; dot <- ""
+    if (rng) { sp <- max(r$hi - r$lo, abs(r$med) * .02, 1e-6); dom <- c(min(r$lo, r$val, na.rm = TRUE) - .7 * sp, max(r$hi, r$val, na.rm = TRUE) + .7 * sp)
+    p <- function(z) min(max(100 * (z - dom[1]) / (dom[2] - dom[1]), 0), 100)
+    band <- sprintf("<div style='position:absolute;left:0;right:0;bottom:%.1f%%;height:%.1f%%;background:rgba(34,197,94,.30)'></div>", p(r$lo), p(r$hi) - p(r$lo)) }
+    if (has) dot <- sprintf("<div style='position:absolute;left:3px;width:20px;height:20px;border-radius:50%%;background:%s;bottom:calc(%.1f%% - 10px)'></div>", col, if (rng) p(r$val) else 50)
+    sub <- if (has && rng) sprintf("%d of %d days outside", r$out, r$n) else if (has) "learning your range" else "no data"
+    sprintf("<div style='display:flex;flex-direction:column;align-items:center;flex:1 1 0;min-width:0;gap:4px'><div style='font-size:.72rem;opacity:.75;text-align:center;min-height:3.5em;line-height:1.15'>%s</div><div style='position:relative;width:26px;height:120px;border-radius:13px;background:rgba(127,127,127,.18)'>%s%s</div><div style='font-weight:600'>%s</div><div style='font-size:.7rem;opacity:.6;margin-top:-4px'>%s</div><div style='font-size:.65rem;opacity:.6;text-align:center'>%s</div></div>",
+            r$lab, band, dot, if (has) fmtv(r$val, r$dg) else "-", r$unit, sub)
+  }
+  og <- vapply(rows, function(r) !is.na(r$lo) && r$n > 0 && (r$val < r$lo || r$val > r$hi), logical(1))
+  body <- paste0("<div style='display:flex;gap:4px;justify-content:space-between;margin-top:6px'>", paste(vapply(rows, pill, ""), collapse = ""), "</div>")
+  ins_card("Vitals vs your usual range", body, sprintf("Dot = your average over the period. Green band = middle 80%% of your own values in the 30 days before it. %s",
+                                                       if (any(og)) paste0("Averages outside the usual range: ", paste(vapply(rows[og], function(r) r$lab, ""), collapse = ", "), ".") else "All averages are within the usual range (or still learning it)."))
+}
+ins_energy_html <- function(E) {
+  if (is.null(E) || !nrow(E)) return(character())
+  E <- E[E$has, ]; if (nrow(E) < 2) return(character())
+  nd <- nrow(E); W_ <- 640; H <- 210; ml <- 46; mr <- 12; mt <- 12; mb <- 26; half <- (H - mt - mb) / 2; mid <- mt + half
+  ym <- max(c(E$charged, E$drained)) * 1.15; if (!is.finite(ym) || ym <= 0) return(character())
+  bw <- (W_ - ml - mr) / nd; X <- function(i) ml + (i - 1) * bw
+  tk <- pretty(c(0, ym), 3); tk <- tk[tk <= ym]
+  o <- paste0(ins_svg_open(W_, H), paste0(sprintf("<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='currentColor' opacity='.12'/><text x='%d' y='%.1f' text-anchor='end' opacity='.7'>%s</text>",
+                                                  ml, W_ - mr, mid - tk / ym * half, mid - tk / ym * half, ml - 5, mid - tk / ym * half + 4, ifelse(tk == 0, "0", paste0("+", fmtv(tk, 0)))), collapse = ""),
+              paste0(sprintf("<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='currentColor' opacity='.12'/><text x='%d' y='%.1f' text-anchor='end' opacity='.7'>%s</text>",
+                             ml, W_ - mr, mid + tk[tk > 0] / ym * half, mid + tk[tk > 0] / ym * half, ml - 5, mid + tk[tk > 0] / ym * half + 4, paste0("-", fmtv(tk[tk > 0], 0))), collapse = ""),
+              sprintf("<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='currentColor' opacity='.5'/>", ml, W_ - mr, mid, mid))
+  o <- paste0(o, paste0(sprintf("<rect x='%.1f' y='%.1f' width='%.1f' height='%.1f' rx='2' fill='#22c55e' opacity='.85'><title>%s: +%s charged, end of day %s</title></rect>",
+                                X(seq_len(nd)) + bw * .15, mid - E$charged / ym * half, bw * .7, pmax(E$charged / ym * half, 0), format(E$day, "%a %d %b"), fmtv(E$charged, 0), fmtv(E$end, 0)), collapse = ""),
+              paste0(sprintf("<rect x='%.1f' y='%.1f' width='%.1f' height='%.1f' rx='2' fill='#f59e0b' opacity='.85'><title>%s: -%s drained, lowest %s</title></rect>",
+                             X(seq_len(nd)) + bw * .15, mid, bw * .7, pmax(E$drained / ym * half, 0), format(E$day, "%a %d %b"), fmtv(E$drained, 0), fmtv(E$low, 0)), collapse = ""))
+  xt <- if (nd <= 7) 1:nd else unique(c(1, seq(5, nd, by = 5), nd)); xl <- if (nd <= 7) format(E$day, "%a") else format(E$day[xt], "%d")
+  o <- paste0(o, paste0(sprintf("<text x='%.1f' y='%d' text-anchor='middle' opacity='.7'>%s</text>", X(xt) + bw / 2, H - 6, xl), collapse = ""), "</svg>")
+  lw <- which.min(E$low)
+  ins_card("Energy reserve: charged and drained per day", o,
+           sprintf("On average +%s charged and -%s drained per day; the reserve ended the day at <b>%s</b> on average (lowest point %s on %s). Own estimate from sleep, heart rate and stress, not Garmin's Body Battery.",
+                   fmt(.imn(E$charged)), fmt(.imn(E$drained)), fmt(.imn(E$end)), fmt(E$low[lw]), format(E$day[lw], "%a %d %b")))
+}
+ins_hrh_html <- function(HH) {
+  if (is.null(HH) || nrow(HH) < 12) return(character())
+  W_ <- 640; H <- 200; ml <- 46; mr <- 12; mt <- 12; mb <- 26
+  y0 <- floor(min(HH$lo) / 10) * 10 - 5; y1 <- ceiling(max(HH$hi) / 10) * 10 + 5
+  X <- function(h) ml + (h + .5) / 24 * (W_ - ml - mr); Y <- function(y) mt + (y1 - y) / (y1 - y0) * (H - mt - mb)
+  tk <- seq(ceiling(y0 / 20) * 20, y1, by = 20); cw <- (W_ - ml - mr) / 24
+  o <- paste0(ins_svg_open(W_, H), paste0(sprintf("<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='currentColor' opacity='.12'/><text x='%d' y='%.1f' text-anchor='end' opacity='.7'>%d</text>", ml, W_ - mr, Y(tk), Y(tk), ml - 5, Y(tk) + 4, as.integer(tk)), collapse = ""))
+  sl <- HH[HH$sl >= .5, ]
+  if (nrow(sl)) o <- paste0(o, paste0(sprintf("<rect x='%.1f' y='%d' width='%.1f' height='%d' fill='#7aa2f7' opacity='.12'/>", X(sl$h) - cw / 2, mt, cw, H - mt - mb), collapse = ""))
+  o <- paste0(o, sprintf("<polygon points='%s' fill='#f87171' opacity='.22'/>", paste(c(sprintf("%.1f,%.1f", X(HH$h), Y(HH$hi)), sprintf("%.1f,%.1f", rev(X(HH$h)), rev(Y(HH$lo)))), collapse = " ")),
+              sprintf("<polyline points='%s' fill='none' stroke='#f87171' stroke-width='2.4' stroke-linejoin='round'/>", paste(sprintf("%.1f,%.1f", X(HH$h), Y(HH$med)), collapse = " ")),
+              paste0(sprintf("<text x='%.1f' y='%d' text-anchor='middle' opacity='.7'>%02d</text>", X(seq(0, 21, by = 3)), H - 6, seq(0, 21, by = 3)), collapse = ""), "</svg>")
+  a <- which.min(HH$med); b <- which.max(HH$med)
+  ins_card("Heart rate by hour of day (typical day)", o,
+           sprintf("Line = median heart rate of each hour, band = typical lowest to highest reading in that hour. Calmest hour %02d:00 (median %s bpm), busiest hour %02d:00 (%s bpm). Blue columns = hours you were mostly asleep.", HH$h[a], fmt(HH$med[a]), HH$h[b], fmt(HH$med[b])))
+}
+
 # visuals block for the weekly / monthly report (c0 = Monday or first of month)
-ins_rep_visuals <- function(D, W, c0, c1, monthly) {
+ins_rep_visuals <- function(D, W, c0, c1, monthly, N = NULL, L = NULL, X = list()) {
   has <- D$day[!is.na(D$steps) | !is.na(D$asleep_h)]; last <- max(has); e <- min(c1, last); h <- ""
+  sec <- function(title, cards, note = "") if (length(cards)) paste0("<h2>", title, "</h2>", note, "<div class='ins-grid'>", paste(cards, collapse = ""), "</div>") else ""
+  safe <- function(expr) tryCatch(expr, error = function(err) character())
+  per <- if (monthly) "month" else "week"
   b <- ins_band_html(D, c0, e)
-  if (length(b)) h <- paste0(h, "<h2>Recovery vs your usual range</h2><p class='small'>Grey band = your usual range (median and about 80% of your normal days, from the 30 days before each day). Green = better than usual, red = worse, the shaded strip is this report's period.</p><div class='ins-grid'>", paste(b, collapse = ""), "</div>")
-  cm <- ins_cum_html(D, c0, e, if (monthly) "month" else "week", W = W)
-  if (length(cm)) h <- paste0(h, "<h2>", if (monthly) "Month" else "Week", if (e < c1) " so far" else "", " vs previous ", if (monthly) "month" else "week", "</h2><div class='ins-grid'>", paste(cm, collapse = ""), "</div>")
+  h <- paste0(h, sec("Recovery vs your usual range", b, "<p class='small'>Grey band = your usual range (median and about 80% of your normal days, from the 30 days before each day). Green = better than usual, red = worse, the shaded strip is this report's period.</p>"))
+  h <- paste0(h, sec("Readiness and vitals", c(safe(ins_ready_html(X$S, c0, c1, e)), safe(ins_vitals_html(X$V, c0, e)))))
+  h <- paste0(h, sec(if (monthly) "Day by day this month" else "Day by day this week", safe(ins_daily_html(D, c0, c1, e, monthly))))
+  h <- paste0(h, sec("Energy reserve and heart rate", c(safe(ins_energy_html(X$E)), safe(ins_hrh_html(X$H)))))
+  cm <- ins_cum_html(D, c0, e, per, W = W)
+  h <- paste0(h, sec(paste0(if (monthly) "Month" else "Week", if (e < c1) " so far" else "", " vs previous ", per), cm))
+  h <- paste0(h, sec("Sleep schedule and workouts", c(safe(ins_sched_html(N, c0, e)), safe(ins_wlog_html(W, c0, c1, e)))))
+  h <- paste0(h, sec(if (monthly) "Steps calendar and training load" else "Training load", c(if (monthly) safe(ins_cal_html(D, c0, c1, e)), safe(ins_load_html(L, c0, e)))))
   h
 }
 
 # ================================================================== UI ===========
-# one menu "Insights" with three tabs: Overview, Weekly report, Monthly report
-insights_nav <- function() nav_menu("Insights",
-                                    nav_panel("Overview",
-                                              tags$style(HTML(INS_CSS)),
-                                              div(class = "d-flex flex-wrap align-items-end gap-3",
-                                                  selectInput("ins_win", "Compare", c("Last 7 days vs the 7 before" = "7", "Last 14 days vs the 14 before" = "14", "Last 30 days vs the 30 before" = "30"), "7", width = "290px"),
-                                                  selectInput("ins_min", "Show patterns", c("Strong only" = "strong", "Strong and moderate" = "moderate", "Include early hints" = "hint"), "moderate", width = "230px"),
-                                                  tags$span(class = "text-muted small pb-3", "uses the date range from the sidebar - widen it to find more reliable patterns")),
-                                              uiOutput("ins_cards"),
-                                              grid2(sect("What changed", uiOutput("ins_story")), sect("Plan for next week", uiOutput("ins_plan"))),
-                                              sect("Recovery vs your usual range", uiOutput("ins_band"), note = "Grey band = your usual range (median and about 80% of normal days, from the 30 days before each day). Green dots are better than usual, red worse. The shaded strip is the period selected above."),
-                                              sect("This month vs last month", uiOutput("ins_cum"), note = "Orange = this month, grey = last month, dashed = last month's total, dotted = projection at the current pace. Only metrics that add up over time are shown."),
-                                              sect("Patterns in your own data", uiOutput("ins_top"),
-                                                   note = "Observational patterns from your own nights, not proof of cause. 'Strong' means the adjusted p (Benjamini-Hochberg over every pair tested) is below 0.05 and the effect is at least 0.3 SD / rho 0.3; 'moderate' p < 0.05 and 0.2; 'hint' p < 0.10 and 0.2. A night counts as the night after the day on which the nap, workout or activity happened."),
-                                              grid2(sect("Change vs the previous period", pH("ins_p_change", 420), note = "Bars are changes in SD of your own daily values; colour says whether that is better or worse for you. Bars between the dotted lines are within normal day-to-day noise."),
-                                                    sect("Fitness", uiOutput("ins_fit_txt"), pH("ins_p_fit", 340), note = "Each line is a 14-day mean of one indicator, shown as z-score so that higher always means fitter.")),
-                                              sect("Explore a pattern",
-                                                   layout_columns(col_widths = breakpoints(sm = 12, md = 6),
-                                                                  selectInput("ins_cond", "When you had ...", c("a nap" = "nap", "a long nap (45+ min) vs a short one" = "long_nap", "a workout (vs rest day)" = "workout",
-                                                                                                                "a hard workout" = "hard", "a late workout (after 19:30)" = "late"), "nap"),
-                                                                  selectInput("ins_out", "... look at", setNames(names(INS_OUT), vapply(INS_OUT, function(o) o$lab, "")), "onset_min")),
-                                                   grid2(pH("ins_p_grp", 400), pH("ins_p_dose", 400)),
-                                                   note = "Left: the selected comparison. Right: the same outcome against the amount of sport on the day (the boxes show the spread of nights, each dot is one night)."),
-                                              sect("Activity mix over time", pH("ins_p_mix", 400), uiOutput("ins_sports")),
-                                              sect("Every relationship that was tested", tableOutput("ins_tbl"),
-                                                   note = "Effect = median difference (group tests, in the unit of the outcome) or rank correlation rho (continuous). Adjusted p corrects for the number of pairs tested.")),
-                                    nav_panel("Weekly report",
-                                              tags$style(HTML(INS_CSS)),
-                                              sect("Weekly report",
-                                                   div(class = "d-flex flex-wrap align-items-end gap-3",
-                                                       selectInput("ins_wk_period", "Week (Monday - Sunday)", NULL, width = "300px"),
-                                                       div(class = "pb-3 d-flex gap-2",
-                                                           downloadButton("ins_wk_dl", "Download this week", class = "btn-sm btn-primary"),
-                                                           downloadButton("ins_wk_dl_all", "Download all weeks", class = "btn-sm btn-outline-secondary"))),
-                                                   uiOutput("ins_wk_report"),
-                                                   note = "A weekly report covers Monday to Sunday and is compared with the week before. 'Download all weeks' builds one file with a report for every week that has at least 3 days of data (newest first, one per printed page). Open the HTML in any browser; Print > Save as PDF.")),
-                                    nav_panel("Monthly report",
-                                              tags$style(HTML(INS_CSS)),
-                                              sect("Monthly report",
-                                                   div(class = "d-flex flex-wrap align-items-end gap-3",
-                                                       selectInput("ins_mo_period", "Month", NULL, width = "300px"),
-                                                       div(class = "pb-3 d-flex gap-2",
-                                                           downloadButton("ins_mo_dl", "Download this month", class = "btn-sm btn-primary"),
-                                                           downloadButton("ins_mo_dl_all", "Download all months", class = "btn-sm btn-outline-secondary"))),
-                                                   uiOutput("ins_mo_report"),
-                                                   note = "A monthly report covers the calendar month and is compared with the month before. 'Download all months' builds one file with a report for every month that has at least 3 days of data (newest first, one per printed page).")))
+# three flat top-level tabs (no menu, no sub-tabs): Insights, Weekly report, Monthly report
+ins_tab_overview <- function() nav_panel("Insights",
+                                         tags$style(HTML(INS_CSS)),
+                                         div(class = "d-flex flex-wrap align-items-end gap-3",
+                                             selectInput("ins_win", "Compare", c("Last 7 days vs the 7 before" = "7", "Last 14 days vs the 14 before" = "14", "Last 30 days vs the 30 before" = "30"), "7", width = "290px"),
+                                             selectInput("ins_min", "Show patterns", c("Strong only" = "strong", "Strong and moderate" = "moderate", "Include early hints" = "hint"), "moderate", width = "230px"),
+                                             tags$span(class = "text-muted small pb-3", "uses the date range from the sidebar - widen it to find more reliable patterns")),
+                                         uiOutput("ins_cards"),
+                                         grid2(sect("What changed", uiOutput("ins_story")), sect("Plan for next week", uiOutput("ins_plan"))),
+                                         sect("Recovery vs your usual range", uiOutput("ins_band"), note = "Grey band = your usual range (median and about 80% of normal days, from the 30 days before each day). Green dots are better than usual, red worse. The shaded strip is the period selected above."),
+                                         sect("This month vs last month", uiOutput("ins_cum"), note = "Orange = this month, grey = last month, dashed = last month's total, dotted = projection at the current pace. Only metrics that add up over time are shown."),
+                                         sect("Patterns in your own data", uiOutput("ins_top"),
+                                              note = "Observational patterns from your own nights, not proof of cause. 'Strong' means the adjusted p (Benjamini-Hochberg over every pair tested) is below 0.05 and the effect is at least 0.3 SD / rho 0.3; 'moderate' p < 0.05 and 0.2; 'hint' p < 0.10 and 0.2. A night counts as the night after the day on which the nap, workout or activity happened."),
+                                         grid2(sect("Change vs the previous period", pH("ins_p_change", 420), note = "Bars are changes in SD of your own daily values; colour says whether that is better or worse for you. Bars between the dotted lines are within normal day-to-day noise."),
+                                               sect("Fitness", uiOutput("ins_fit_txt"), pH("ins_p_fit", 340), note = "Each line is a 14-day mean of one indicator, shown as z-score so that higher always means fitter.")),
+                                         sect("Explore a pattern",
+                                              layout_columns(col_widths = breakpoints(sm = 12, md = 6),
+                                                             selectInput("ins_cond", "When you had ...", c("a nap" = "nap", "a long nap (45+ min) vs a short one" = "long_nap", "a workout (vs rest day)" = "workout",
+                                                                                                           "a hard workout" = "hard", "a late workout (after 19:30)" = "late"), "nap"),
+                                                             selectInput("ins_out", "... look at", setNames(names(INS_OUT), vapply(INS_OUT, function(o) o$lab, "")), "onset_min")),
+                                              grid2(pH("ins_p_grp", 400), pH("ins_p_dose", 400)),
+                                              note = "Left: the selected comparison. Right: the same outcome against the amount of sport on the day (the boxes show the spread of nights, each dot is one night)."),
+                                         sect("Activity mix over time", pH("ins_p_mix", 400), uiOutput("ins_sports")),
+                                         sect("Every relationship that was tested", tableOutput("ins_tbl"),
+                                              note = "Effect = median difference (group tests, in the unit of the outcome) or rank correlation rho (continuous). Adjusted p corrects for the number of pairs tested."))
+
+ins_tab_weekly <- function() nav_panel("Weekly report",
+                                       tags$style(HTML(INS_CSS)),
+                                       sect("Weekly report",
+                                            div(class = "d-flex flex-wrap align-items-end gap-3",
+                                                selectInput("ins_wk_period", "Week (Monday - Sunday)", NULL, width = "300px"),
+                                                div(class = "pb-3 d-flex gap-2",
+                                                    downloadButton("ins_wk_dl", "Download this week", class = "btn-sm btn-primary"),
+                                                    downloadButton("ins_wk_dl_all", "Download all weeks", class = "btn-sm btn-outline-secondary"))),
+                                            uiOutput("ins_wk_report"),
+                                            note = "A weekly report covers Monday to Sunday and is compared with the week before. 'Download all weeks' builds one file with a report for every week that has at least 3 days of data (newest first, one per printed page). Open the HTML in any browser; Print > Save as PDF."))
+
+ins_tab_monthly <- function() nav_panel("Monthly report",
+                                        tags$style(HTML(INS_CSS)),
+                                        sect("Monthly report",
+                                             div(class = "d-flex flex-wrap align-items-end gap-3",
+                                                 selectInput("ins_mo_period", "Month", NULL, width = "300px"),
+                                                 div(class = "pb-3 d-flex gap-2",
+                                                     downloadButton("ins_mo_dl", "Download this month", class = "btn-sm btn-primary"),
+                                                     downloadButton("ins_mo_dl_all", "Download all months", class = "btn-sm btn-outline-secondary"))),
+                                             uiOutput("ins_mo_report"),
+                                             note = "A monthly report covers the calendar month and is compared with the month before. 'Download all months' builds one file with a report for every month that has at least 3 days of data (newest first, one per printed page)."))
 
 # ================================================================== SERVER =======
 insights_server <- function(input, output, session, env) {
   G <- function(n) get(n, envir = env)
   Dt <- G("Dt"); SES <- G("SES"); Wm <- G("Wm"); HRVN <- G("HRVN"); LOAD <- G("LOAD"); SC <- G("SC"); TH <- G("TH"); VO2R <- G("VO2R")
+  vital_series <- G("vital_series"); energy_days <- G("energy_days"); hr_hours <- G("hr_hours")
   
   DD <- reactive({
     d <- Dt(); h <- tryCatch(HRVN(), error = function(e) NULL)
@@ -769,7 +987,11 @@ insights_server <- function(input, output, session, env) {
     h <- paste0(h, sprintf("<h2>Summary</h2><p>Of %d comparable metrics, <b>%d improved</b>, <b>%d got worse</b> and %d stayed within normal day-to-day noise (changes smaller than 0.2 SD of your daily values).</p>", nt, nb, nw, nt - nb - nw))
     big <- t[!is.na(t$es) & abs(t$es) >= .2, ]; big <- head(big[order(-abs(big$es)), ], 6)
     if (nrow(big)) h <- paste0(h, paste0("<div class='", ifelse(big$sig == "worse", "bad", "good"), "'><b>", big$lab, "</b>: ", fmt(big$cur, big$dig), " vs ", fmt(big$prv, big$dig), " (", ins_pct(big$cur, big$prv), ")</div>", collapse = ""))
-    h <- paste0(h, ins_rep_visuals(D, W, c0, c1, monthly))
+    N0 <- tryCatch(NT(), error = function(e) NULL); L0 <- tryCatch(LOAD(), error = function(e) NULL)
+    e0 <- min(c1, max(D$day[!is.na(D$steps) | !is.na(D$asleep_h)]))
+    X0 <- list(S = tryCatch(SC(), error = function(err) NULL), V = tryCatch(vital_series(), error = function(err) NULL),
+               E = tryCatch(energy_days(c0, e0), error = function(err) NULL), H = tryCatch(hr_hours(c0, e0), error = function(err) NULL))
+    h <- paste0(h, ins_rep_visuals(D, W, c0, c1, monthly, N0, L0, X0))
     h <- paste0(h, "<h2>All metrics</h2>", ins_html_table(data.frame(Metric = t$lab, This = fmt(t$cur, t$dig), Previous = fmt(t$prv, t$dig), Change = ins_pct(t$cur, t$prv), Signal = ins_sigspan(t$sig), check.names = FALSE)))
     # sleep
     N <- tryCatch(NT(), error = function(e) NULL)
